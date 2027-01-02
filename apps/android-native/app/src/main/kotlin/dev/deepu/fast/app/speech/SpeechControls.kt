@@ -1,6 +1,10 @@
 package dev.deepu.fast.app.speech
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -92,9 +96,12 @@ internal fun DictationBar(
   controller: DictationController,
   modifier: Modifier = Modifier,
 ) {
+  val activity = LocalActivity.current
+  var needsSettings by rememberSaveable { mutableStateOf(false) }
   var permissionInFlight by rememberSaveable { mutableStateOf(false) }
   val permission = rememberLauncherForActivityResult(remember { ActivityResultContracts.RequestPermission() }) { granted ->
     permissionInFlight = false
+    needsSettings = !granted && activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == false
     if (granted && controller.state.value == DictationState.PermissionDenied) controller.cancel()
   }
   if (!settings.enabled) return
@@ -123,8 +130,17 @@ internal fun DictationBar(
       if (state == DictationState.Recording) Action("Stop", Glyphs.Stop, controller::stop)
       if (state != DictationState.Idle) Action("Cancel", onClick = controller::cancel)
       if (state == DictationState.PermissionDenied) {
-        Action("Allow mic") {
-          if (!permissionInFlight) {
+        Action(if (needsSettings) "Settings" else "Allow mic") {
+          if (needsSettings && activity != null) {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.packageName))
+            try {
+              activity.startActivity(intent)
+            } catch (_: android.content.ActivityNotFoundException) {
+              needsSettings = false
+            } catch (_: SecurityException) {
+              needsSettings = false
+            }
+          } else if (!permissionInFlight) {
             permissionInFlight = true
             permission.launch(Manifest.permission.RECORD_AUDIO)
           }

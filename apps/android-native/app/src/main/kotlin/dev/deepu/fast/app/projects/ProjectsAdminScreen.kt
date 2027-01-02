@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.projects
 
+import androidx.compose.foundation.border
 import dev.deepu.fast.app.settings.displayPath
 import dev.deepu.fast.app.settings.DetailSheet
 
@@ -84,8 +85,8 @@ internal fun TextEntry(label: String, value: String, change: (String) -> Unit) {
       textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
       cursorBrush = SolidColor(Fast.colors.primaryText),
     ) { field ->
-      Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(Fast.colors.card, Fast.radius.cardShape)
-        .padding(12.dp), contentAlignment = Alignment.CenterStart) { field() }
+      Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(Fast.colors.choice, Fast.radius.fieldShape)
+        .border(Fast.size.hairline, Fast.colors.border, Fast.radius.fieldShape).padding(12.dp), contentAlignment = Alignment.CenterStart) { field() }
     }
   }
 }

@@ -25,6 +25,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
@@ -110,6 +111,15 @@ class CloudAccountEngine(
 
   val pendingSignIn get() = clerk.pending
 
+  fun onSessionEnd(account: CloudAccount, notify: () -> Unit): DisposableHandle? {
+    val current = active.value
+    if (current == null || current.relay.account != account) {
+      notify()
+      return null
+    }
+    return current.life.invokeOnCompletion { notify() }
+  }
+
   suspend fun restore(): CloudAccount? = lifecycle.withLock {
     val result = clerk.restore()
     if (result == null) deleteKey() else attach(result)
@@ -169,7 +179,7 @@ class CloudAccountEngine(
   }
 
   private suspend fun <T> session(block: suspend Session.() -> T): T {
-    val current = checkNotNull(active.value) { "Sign in first" }
+    val current = active.value ?: throw CloudFailure(401, "auth_invalid")
     return try {
       current.life.bound { current.block() }
     } finally {
@@ -231,7 +241,7 @@ class CloudAccountEngine(
     cellular() && active.value?.machines?.value?.get(id)?.failed == false
 
   fun plan(saved: Collection<ConnectRoute>, cellular: Boolean = this.cellular()): ConnectPlan {
-    val current = checkNotNull(active.value)
+    val current = active.value ?: return ConnectPlanner.signOut(saved)
     val machines = checkNotNull(current.machines.value) { "Discovery has not completed" }
     val links = machines.values.map { it.link.copy(origin = it.endpoint()) }
     val failures = machines.filterValues { it.failed }.keys

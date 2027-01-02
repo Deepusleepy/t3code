@@ -42,6 +42,7 @@ import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.cloud.Provenance
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.ForgetResult
@@ -144,8 +145,13 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
       FastButton("Confirm removal", ButtonTone.Danger, { removing = false; forget() }, Modifier.fillMaxWidth(), !forgetting)
     }
   }
+  val connectOnly = host != null && host.routes.isNotEmpty() &&
+    core.connectRoutes().none { it.id == environment && it.source == Provenance.Direct }
   if (adding && host != null) DetailSheet("Add address", { adding = false }) {
-    AddRouteBlock(host, facts, handle)
+    AddRouteBlock(host, facts, handle, if (!connectOnly) null else { address ->
+      adding = false
+      onPair(address)
+    })
   }
   address?.let { origin ->
     DetailSheet("Connection address", { address = null }) {
@@ -168,7 +174,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
       ResourceCard(inset, model, status, resources) {
         if (model.link == LinkStatus.NeedsPairing || model.session is dev.deepu.fast.core.runtime.SessionModel.SignedOut) {
           SettingDivider()
-          SettingRow("Pair again", onClick = { onPair(model.origin) })
+          SettingRow("Pair again", onClick = { onPair(if (connectOnly) "" else model.origin) })
         } else if (handle != null && (model.link == LinkStatus.Offline || model.link == LinkStatus.Failed)) {
           SettingDivider()
           SettingRow("Reconnect", onClick = handle::reconnect)
@@ -276,7 +282,7 @@ internal fun NameBlock(model: EnvironmentModel, inset: Modifier, rename: (String
 }
 
 @Composable
-private fun AddRouteBlock(host: HostModel, facts: HostFacts?, handle: HostHandle) {
+private fun AddRouteBlock(host: HostModel, facts: HostFacts?, handle: HostHandle, pair: ((String) -> Unit)?) {
   val theme = Fast.theme
   val field = rememberTextFieldState()
   var asked by rememberSaveable { mutableStateOf(false) }
@@ -284,24 +290,25 @@ private fun AddRouteBlock(host: HostModel, facts: HostFacts?, handle: HostHandle
   LaunchedEffect(host.edit, asked) { if (asked && host.edit == RouteEdit.Added) field.clearText() }
   Block(Modifier.verticalScroll(rememberScrollState())) {
     Txt(
-      "Add another address for this computer, such as its Tailscale name or a tunnel. The app uses the last one that worked and tries the others in order.",
+      if (pair != null) "Pair directly with a code from this computer to use a local or Tailscale address."
+      else "Add another address for this computer, such as its Tailscale name or a tunnel. The app uses the last one that worked and tries the others in order.",
       theme.type.footnote,
       theme.colors.foregroundMuted,
     )
     Field(field, "http://studio.tailnet.ts.net:3773", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
     FastButton(
-      if (checking) "Checking…" else "Add address",
+      if (checking) "Checking…" else if (pair != null) "Pair directly" else "Add address",
       ButtonTone.Secondary,
       enabled = !checking && field.text.isNotBlank(),
       modifier = Modifier.fillMaxWidth(),
       onClick = {
         asked = true
-        handle.addRoute(field.text.toString())
+        if (pair != null) pair(field.text.toString().trim()) else handle.addRoute(field.text.toString())
       },
     )
     val message = if (asked) HostWords.edit(host.edit) else null
     if (message != null) Txt(message, theme.type.footnote, if (HostWords.editFailed(host.edit)) theme.colors.dangerForeground else theme.colors.foregroundMuted)
-    val suggestions = remember(host, facts?.routes) { facts?.let { host.suggestions(it.routes) }.orEmpty() }
+    val suggestions = remember(host, facts?.routes, pair != null) { facts?.let { (if (pair == null) host else host.copy(routes = host.routes.map { it.copy(paired = false) })).suggestions(it.routes) }.orEmpty() }
     if (suggestions.isNotEmpty()) {
       Txt("The computer also says it answers at", theme.type.labelMedium, theme.colors.foregroundTertiary)
       for (hint in suggestions) {
@@ -311,12 +318,12 @@ private fun AddRouteBlock(host: HostModel, facts: HostFacts?, handle: HostHandle
             Txt(HostWords.kind(hint.kind), theme.type.label, theme.colors.foregroundMuted, maxLines = 1)
           }
           FastButton(
-            "Add",
+            if (pair != null) "Pair" else "Add",
             ButtonTone.Secondary,
             enabled = !checking,
             onClick = {
               asked = true
-              handle.addRoute(hint.url)
+              if (pair != null) pair(hint.url) else handle.addRoute(hint.url)
             },
           )
         }

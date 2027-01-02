@@ -3,11 +3,14 @@ package dev.deepu.fast.core.actions
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.lane.Outcome
+import dev.deepu.fast.core.lane.wire.ArchivedQuery
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -40,6 +43,11 @@ class BulkThreadActions private constructor(
   constructor(core: T3Core) : this(core, { ref, command -> core.dispatchBulk(ref, command, null) })
 
   private val permits = Semaphore(4)
+  private val cancellation = MutableStateFlow(Any())
+
+  fun stopPending() {
+    cancellation.value = Any()
+  }
 
   suspend fun run(
     threads: Collection<ThreadRef>, command: ThreadCommand, progress: (BulkProgress) -> Unit = {},
@@ -62,6 +70,7 @@ class BulkThreadActions private constructor(
     refs: Set<ThreadRef>, command: ThreadCommand, prior: BulkResult?,
     undoing: Map<ThreadRef, BulkUndo?>?, progress: (BulkProgress) -> Unit,
   ): BulkResult {
+    val generation = cancellation.value
     val completed = prior?.completed.orEmpty().toMutableMap()
     val queued = prior?.queued.orEmpty().toMutableSet()
     val failed = mutableMapOf<ThreadRef, Exception>()
@@ -79,6 +88,7 @@ class BulkThreadActions private constructor(
             var failure: Exception? = null
             val undo = try {
               when {
+                cancellation.value !== generation -> throw IllegalStateException("Cancelled before dispatch")
                 undoing != null -> {
                   val action = checkNotNull(undoing[ref])
                   if (core != null && command == ThreadCommand.Archive) {
@@ -89,6 +99,7 @@ class BulkThreadActions private constructor(
                     (action as CoreUndo).checkArchive(archive)
                   }
                   batch.ensureActive()
+                  check(cancellation.value === generation)
                   action.undo()
                   null
                 }
@@ -147,15 +158,29 @@ private suspend fun T3Core.dispatchBulk(ref: ThreadRef, command: ThreadCommand, 
   currentCoroutineContext().ensureActive()
   val before = checkNotNull(retry?.before ?: choices(ref))
   val id = if (retry == null) checkNotNull(perform(ref, command, before)) else retryBulk(retry)
-  val done = actions.value.done?.takeIf { it.id == id }
+  val work = actions.value.of(id)?.work
   awaitBulk(id, before)
+  val row = before.row
   val after = if (command == ThreadCommand.Archive) {
-    val archivedAt = (runtime as? Registry)?.engines?.find { it.owner.env == ref.environmentId }?.archivedAt(ref.threadId)
-    archivedAt?.let { before.row.copy(archivedAt = it) }
-  } else shell(ref.environmentId)?.value?.state?.threads?.get(ref.threadId.value)
-  val expected = done?.after ?: return null
-  if (after == null || Placement.of(after) != Placement.of(expected) || after.lastVisitedAt != expected.lastVisitedAt) return null
-  return CoreUndo(this, done.copy(after = after, stamp = Stamp.of(after)))
+    val registry = runtime as Registry
+    val stamp = registry.engines.find { it.owner.env == ref.environmentId }?.archivedAt(ref.threadId)
+      ?: withTimeoutOrNull(5_000) {
+        val result = registry.port(ref.environmentId)?.call(archivedShell, ArchivedQuery(compactShell = true, compactIds = true))
+        (result as? Outcome.Ok)?.value?.threads?.get(ref.threadId.value)?.archivedAt?.takeIf { it.isPresent }
+      }
+    row.copy(archivedAt = checkNotNull(stamp))
+  } else checkNotNull(shell(ref.environmentId)?.value?.state?.threads?.get(ref.threadId.value))
+  val expected = work?.steps?.on(row, work.at) ?: when (command) {
+    ThreadCommand.Archive -> Step.Archive
+    ThreadCommand.Settle -> Step.Settle()
+    is ThreadCommand.Snooze -> Step.Snooze(Timestamp(command.untilEpochMs))
+    ThreadCommand.Pin -> Step.Pin(null)
+    ThreadCommand.Unpin -> Step.Unpin
+    ThreadCommand.MarkUnread -> Step.MarkUnread
+    else -> error("Unsupported bulk action")
+  }.on(row, after.updatedAt)
+  check(Placement.of(after) == Placement.of(expected) && after.lastVisitedAt == expected.lastVisitedAt)
+  return CoreUndo(this, DoneAction(id, ref, command, row.title, row, after, before.seen, Stamp.of(after)))
 }
 
 private class CoreUndo(private val core: T3Core, private val done: DoneAction) : BulkUndo {

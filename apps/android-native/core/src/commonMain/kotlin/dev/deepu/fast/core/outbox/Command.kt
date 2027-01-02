@@ -1,10 +1,15 @@
 package dev.deepu.fast.core.outbox
 
+import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.attach.ImageRules
+import dev.deepu.fast.core.domain.encodeOptions
+import dev.deepu.fast.core.picker.pick
+import dev.deepu.fast.core.wire.RecordReader
+import dev.deepu.fast.core.wire.StringPool
 import dev.deepu.fast.core.domain.ApprovalOption
 import dev.deepu.fast.core.domain.FullAccessOverride
 import dev.deepu.fast.core.domain.PushHooks
@@ -101,7 +106,7 @@ sealed interface ControlCommand {
   data class MoveQueued(override val thread: ThreadId, val run: RunId, val before: RunId?) : ControlCommand
 
   /** Rewrites the queued [run]'s message. [attachments] are all it keeps; null leaves them as they are. */
-  data class EditQueued(override val thread: ThreadId, val run: RunId, val text: String, val attachments: List<AttachmentRef>?) : ControlCommand
+  data class EditQueued(override val thread: ThreadId, val run: RunId, val text: String, val attachments: List<AttachmentRef>?, val dropped: Set<String> = emptySet(), val model: ModelPick? = null) : ControlCommand
 }
 
 internal data class ControlKey(val thread: ThreadId, val on: On, val target: String) {
@@ -284,6 +289,13 @@ object CommandWire {
         base("queued-run.edit", commandId, command.thread) {
           appendMember("runId", command.run.value)
           appendMember("text", command.text)
+          command.model?.let { pick ->
+            append(",\"modelSelection\":{\"instanceId\":")
+            JsonWriter.quote(this, pick.instanceId)
+            appendMember("model", pick.model)
+            pick.options?.let { append(",\"options\":").append(it.encodeOptions()) }
+            append('}')
+          }
           if (command.attachments != null) {
             append(",\"attachments\":")
             appendAttachments(command.attachments)
@@ -296,6 +308,8 @@ object CommandWire {
 
   internal fun controlContext(command: ControlCommand): Blob? =
     when {
+      command is ControlCommand.EditQueued && command.dropped.isNotEmpty() ->
+        Blob.adopt(command.dropped.joinToString(",", "[", "]") { JsonWriter.quote(it) }.encodeToByteArray())
       command is ControlCommand.Stop && command.leftBehind -> BACKGROUND_STOP
       command is ControlCommand.SendQueued && command.observedAttemptId != null -> Blob.adopt(command.observedAttemptId.encodeToByteArray())
       else -> null
@@ -306,12 +320,14 @@ object CommandWire {
     try {
       val r = JsonReader(payload)
       val fields = HashMap<String, String>()
+      var model: ModelPick? = null
       var answers: Map<String, AnswerValue>? = null
       var attachments: List<AttachmentRef>? = null
       r.beginObject()
       while (true) {
         val key = r.nextKeyString() ?: break
         when (key) {
+          "modelSelection" -> model = RecordReader(r, StringPool(), null).selection().pick()
           "answers" -> answers = readAnswers(r)
           "attachments" -> attachments = readAttachments(r)
           else -> if (r.isString()) fields[key] = r.readString() else r.skipValue()
@@ -330,7 +346,14 @@ object CommandWire {
           "queued-run.start" -> ControlCommand.SendQueued(thread, run, null)
           "queued-message.promote-to-steer" -> ControlCommand.SendQueued(thread, RunId(fields["queuedRunId"].orEmpty()), RunId(fields["targetRunId"].orEmpty()), fields["restartForSkillAttemptId"], fields["restartForSkillAttemptId"] ?: context?.shared()?.decodeToString())
           "queued-run.reorder" -> ControlCommand.MoveQueued(thread, run, fields["beforeRunId"]?.let(::RunId))
-          "queued-run.edit" -> fields["text"]?.takeIf { it.isNotBlank() }?.let { ControlCommand.EditQueued(thread, run, it, attachments) }
+          "queued-run.edit" -> fields["text"]?.takeIf { it.isNotBlank() }?.let { text ->
+            val dropped = context?.let {
+              val ids = JsonReader(it.shared().decodeToString())
+              ids.beginArray()
+              buildSet { while (ids.nextElement()) add(ids.readString()) }.also { ids.expectEnd() }
+            }.orEmpty()
+            ControlCommand.EditQueued(thread, run, text, attachments, dropped, model)
+          }
           "runtime-request.respond" -> answers?.let { ControlCommand.Answer(thread, request, it) } ?: decision?.let { ControlCommand.Respond(thread, request, it, fields["feedback"]) }
           else -> null
         }

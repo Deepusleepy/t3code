@@ -66,6 +66,19 @@ class McpSignInController(
 
   val canWrite get() = confirmedHost() != null
 
+  fun pending(): Pair<Owner, String>? {
+    val saved = owner ?: return null
+    val url = page ?: return null
+    return saved to url
+  }
+
+  fun restore(saved: Owner, url: String, unconfirmed: Boolean = false) {
+    require(!closed && page == null && validAuthorizationUrl(url))
+    owner = saved
+    page = url
+    model.value = McpSignInState(waiting = true, problem = AdminProblem.Unconfirmed.takeIf { unconfirmed })
+  }
+
   fun start(openBrowser: (String) -> Boolean) = submit(null, openBrowser)
 
   fun complete(callbackUrl: String) {

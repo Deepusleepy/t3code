@@ -169,16 +169,16 @@ internal class LiveHandle(
     if (!engineLive || !slot.owns(bind) || text.isBlank()) return null
     val id = OperationId(newId())
     val intent = ThreadIntent.Answer(action.card.request, action.card.shown, action.answers, action.card.operation)
-    slot.trackAnswer(id, text) {
+    val tracked = slot.trackAnswer(bind, id, text) {
       decision(id, intent, intent.seen) != ReceiptStatus.Accepted
     }
-    return id
+    return id.takeIf { tracked }
   }
 
   override fun recoverEdit(operation: OperationModel): Boolean {
     val edit = operation.decision as? DecisionSummary.EditQueued ?: return false
     if (!engineLive || !operation.canDiscard) return false
-    return edits.recover(ref, QueuedEdit(edit.run, edit.text)) { discard(operation) }
+    return edits.recover(ref, QueuedEdit(edit.run, edit.text, edit.dropped)) { discard(operation) }
   }
 
   private fun reserve(text: String, shown: ComposerModel, images: List<LocalImage>, mode: SendMode, keepsDraft: Boolean): OperationId? {
@@ -226,7 +226,7 @@ internal class LiveHandle(
           ThreadIntent.EditQueued(
             action.message.run, action.edit.text,
             if (action.message.images.none { it.id in action.edit.dropped }) null else action.message.images.filter { it.id !in action.edit.dropped }.map(::storedRef),
-            action.message.operation,
+            action.message.operation, action.edit.dropped, action.model,
           )
       }
     val result = lease.submit(operation, intent)

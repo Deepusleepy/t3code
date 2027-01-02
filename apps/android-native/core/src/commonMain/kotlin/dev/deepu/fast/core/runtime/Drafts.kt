@@ -84,10 +84,11 @@ internal class Drafts(
   }
 
   /** Writes every unsaved draft of [env] as soon as its slot is free, and returns once each slot is idle. */
-  suspend fun flush(env: EnvironmentId) {
+  suspend fun flush(env: EnvironmentId, requireSaved: Boolean = false) {
     val slots = directories.load()[env]?.values.orEmpty()
     for (slot in slots) slot.flush()
     for (slot in slots) slot.awaitIdle()
+    if (requireSaved) check(slots.none { it.hasUnsavedDraft }) { "Could not save drafts" }
   }
 
   fun flushAll() {
@@ -152,6 +153,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val local: Long = 0,
     val text: String = "",
     val pieces: List<Piece> = emptyList(),
+    val answerDrafts: Map<OperationId, String> = emptyMap(),
     val edited: Long = 0,
     val saved: Long = 0,
     val busy: Boolean = false,
@@ -171,7 +173,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     fun withoutGrant(attempted: Long): State = refusedAt(attempted).copy(due = Due.None)
 
     val durable: String
-      get() = join(pieces.map { it.text } + text)
+      get() = join(answerDrafts.values + pieces.map { it.text } + text)
 
     val claimable: List<Piece>
       get() = pieces.subList(pieces.indexOfLast { it.send != null } + 1, pieces.size)
@@ -201,23 +203,34 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   val returnedAnswers = answers.asStateFlow()
   private val pendingAnswers = AtomicInt(0)
 
+  val hasUnsavedDraft get() = state.load().dirty
+
   val hasReservedTurn get() = state.load().pieces.any { it.send != null }
 
   fun owns(bind: Long) = state.load().owner == bind && !ended
 
-  fun trackAnswer(id: OperationId, text: String, refused: suspend () -> Boolean) {
+  fun trackAnswer(bind: Long, id: OperationId, text: String, refused: suspend () -> Boolean): Boolean {
+    change {
+      if (it.owner != bind) return@change null
+      it.copy(local = it.local + 1, text = "", answerDrafts = it.answerDrafts + (id to text), due = Due.Now).stamped(it, it.local + 1)
+    } ?: return false
     pendingAnswers.addAndFetch(1)
     drafts.launch {
       try {
-        if (refused()) answers.update { it + (id to text) }
+        if (refused()) answers.update { it + (id to text) } else dismissAnswer(id)
       } finally {
         pendingAnswers.addAndFetch(-1)
         drafts.removeIdle(this@DraftSlot)
       }
     }
+    return true
   }
 
   fun dismissAnswer(id: OperationId) {
+    change {
+      if (id !in it.answerDrafts) return@change null
+      it.copy(local = it.local + 1, answerDrafts = it.answerDrafts - id, due = Due.Now).stamped(it, it.local + 1)
+    }
     answers.update { it - id }
     drafts.removeIdle(this)
   }
@@ -389,7 +402,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val base = (current.load as Load.Read).base
     val local = current.local + 1
     val released = Piece(piece.text, Send(send.operation, send.revision, null))
-    val remainder = join(current.pieces.filter { it !== piece }.map(Piece::text) + current.text)
+    val remainder = join(current.answerDrafts.values + current.pieces.filter { it !== piece }.map(Piece::text) + current.text)
     val next = current.copy(local = local, pieces = current.pieces.map { if (it === piece) released else it }, busy = true)
     if (!state.compareAndSet(current, next)) return
     val intent = ThreadIntent.Send(piece.text, parked.attachments, parked.mode, base + send.revision, DraftRemainder(base + local, remainder), parked.messageId, parked.pausedSeen)

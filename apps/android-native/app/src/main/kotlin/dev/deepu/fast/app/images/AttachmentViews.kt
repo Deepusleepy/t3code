@@ -1,6 +1,11 @@
 package dev.deepu.fast.app.images
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -71,17 +76,35 @@ internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, 
     remember(flow) { flow.map { it.confirmedSession }.distinctUntilChanged() }
       .collectAsStateWithLifecycle(flow.value.confirmedSession).value
   }
-  var limits by remember(core, environment, session) { mutableStateOf<AttachmentLimits?>(null) }
-  var restoring by rememberSaveable(environment) { mutableStateOf(false) }
+  var capabilities by remember(core, environment, session) { mutableStateOf<AttachmentLimits?>(null) }
+  var restoring by rememberSaveable { mutableStateOf(false) }
+  var resultLimits by remember(environment, draft) { mutableStateOf<AttachmentLimits?>(null) }
+  val limits = if (restoring) resultLimits else capabilities
   var pending by remember { mutableIntStateOf(0) }
   var validating by remember(environment, draft, session) { mutableStateOf(false) }
+  val destination = arrayListOf(environment.value, draft)
+  val current by rememberUpdatedState(Triple(environment, draft, ready && room > 0))
   fun refreshResult() {
-    limits = null
+    resultLimits = null
     restoring = true
   }
-  LaunchedEffect(core, environment, session, ready || restoring, restoring) {
-    if (restoring || (ready && session != null && limits == null)) {
-      limits = core.attachmentLimits(environment, waitForConnection = restoring)
+  BackHandler(restoring) { resultLimits = AttachmentLimits.NONE }
+  LaunchedEffect(core, environment, draft, restoring) {
+    if (restoring) {
+      withContext(Dispatchers.IO) { delay(10_000) }
+      if (resultLimits == null) resultLimits = AttachmentLimits.NONE
+    }
+  }
+  LaunchedEffect(core, environment, draft, restoring, ready) {
+    if (restoring && ready && resultLimits == null) {
+      val policy = core.attachmentLimits(environment, waitForConnection = true)
+      if (resultLimits == null) resultLimits = policy
+    }
+  }
+  var refresh by remember { mutableIntStateOf(0) }
+  LaunchedEffect(core, environment, session, ready, refresh) {
+    if (ready && session != null && capabilities?.images != true) {
+      capabilities = withTimeoutOrNull(10_000) { core.attachmentLimits(environment) } ?: AttachmentLimits.NONE
     }
   }
   fun take(sources: List<ImageSource>): Deferred<Intake> {
@@ -117,8 +140,7 @@ internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, 
       tell(context, "The destination changed. Pick the photos again.")
     } else {
       val policy = limits ?: return@LaunchedEffect
-      if (!ready) return@LaunchedEffect
-      if (!policy.images || pictures == null || room <= 0) tell(context, "Photos cannot be added to this message.")
+      if (!ready || !policy.images || pictures == null || room <= 0) tell(context, "Photos cannot be added to this message.")
       else {
         if (result.size > room) tell(context, "Only the first $room items fit in this message.")
         take(pictures.sharedSources(result.take(room), policy))
@@ -127,10 +149,9 @@ internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, 
     selection = null
     restoring = false
   }
-  val camera = rememberCameraCapture(room, limits, ::refreshResult, { restoring = false }, ::take)
-  val files = rememberDocumentPicker(room, limits, ::refreshResult, { restoring = false }, ::take)
+  val camera = rememberCameraCapture(room, limits, ::refreshResult, { restoring = false }, destination, ::take)
+  val files = rememberDocumentPicker(room, limits, ::refreshResult, { restoring = false }, destination, ::take)
   val available = room > 0 && !restoring && pending == 0 && !validating
-  val current by rememberUpdatedState(Triple(environment, draft, ready && room > 0))
   fun verified(action: (() -> Unit)?, file: Boolean = false): (() -> Unit)? {
     if (!ready || !available || session == null || action == null) return null
     return {
@@ -138,9 +159,9 @@ internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, 
         validating = true
         scope.launch {
           try {
-            val fresh = core.attachmentLimits(environment)
+            val fresh = withTimeoutOrNull(10_000) { core.attachmentLimits(environment) } ?: AttachmentLimits.NONE
             if (shell.value.confirmedSession !== session || current != Triple(environment, draft, true)) return@launch
-            limits = fresh
+            capabilities = fresh
             if (fresh.images && (!file || fresh.fileBytes != null)) action()
             else tell(context, "This attachment source is no longer available.")
           } finally {
@@ -154,7 +175,11 @@ internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, 
   val cameraAction = verified(camera)
   val fileAction = verified(files, file = true)
   val show = rememberQuickSheet { close -> AttachmentRows(photoAction, cameraAction, fileAction, close) }
-  return AttachmentPicker(show.takeIf { available }, limits, photoAction, cameraAction, fileAction) {
+  val open = {
+    if (capabilities?.images != true) refresh++
+    show()
+  }
+  return AttachmentPicker(open.takeIf { available }, limits, photoAction, cameraAction, fileAction) {
     restoring || pending > 0 || validating
   }
 }

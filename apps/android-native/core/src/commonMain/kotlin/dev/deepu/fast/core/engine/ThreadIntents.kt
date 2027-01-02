@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
@@ -60,7 +61,7 @@ sealed interface ThreadIntent {
 
   data class MoveQueued(val run: RunId, val before: RunId?, val seen: OperationModel? = null) : ThreadIntent
 
-  data class EditQueued(val run: RunId, val text: String, val attachments: List<AttachmentRef>?, val seen: OperationModel? = null) : ThreadIntent
+  data class EditQueued(val run: RunId, val text: String, val attachments: List<AttachmentRef>?, val seen: OperationModel? = null, val dropped: Set<String> = emptySet(), val model: ModelPick? = null) : ThreadIntent
 
   /**
    * One more tap on an operation of this thread that did not go through. It is checked again like the first. [startsPaused] are
@@ -136,7 +137,7 @@ internal object ThreadIntents {
       is ThreadIntent.CancelQueued -> ControlCommand.CancelQueued(thread, intent.run)
       is ThreadIntent.SendQueued -> ControlCommand.SendQueued(thread, intent.run, intent.into, intent.restartForSkillAttemptId, intent.restartForSkillAttemptId ?: intent.into?.let { state?.runs?.get(it.value)?.activeAttemptId })
       is ThreadIntent.MoveQueued -> ControlCommand.MoveQueued(thread, intent.run, intent.before)
-      is ThreadIntent.EditQueued -> ControlCommand.EditQueued(thread, intent.run, intent.text, intent.attachments)
+      is ThreadIntent.EditQueued -> ControlCommand.EditQueued(thread, intent.run, intent.text, intent.attachments, intent.dropped, intent.model)
       is ThreadIntent.Send, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
@@ -155,7 +156,7 @@ internal object ThreadIntents {
       is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
-  fun words(intent: ThreadIntent): DecisionSummary? = (intent as? ThreadIntent.EditQueued)?.let { DecisionSummary.EditQueued(it.run, it.text) }
+  fun words(intent: ThreadIntent): DecisionSummary? = (intent as? ThreadIntent.EditQueued)?.let { DecisionSummary.EditQueued(it.run, it.text, it.dropped, it.model) }
 
   fun shown(intent: ThreadIntent): RequestShown? =
     when (intent) {

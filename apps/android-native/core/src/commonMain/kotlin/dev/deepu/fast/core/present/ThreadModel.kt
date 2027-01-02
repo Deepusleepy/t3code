@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.present
 
+import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.QueuedEdit
@@ -183,7 +184,7 @@ data class QueuedMessage internal constructor(
   val images: List<AttachmentChip> = emptyList(),
   val model: String? = null,
 ) {
-  fun rewrite(): QueuedEdit = QueuedEdit(run, (operation?.decision as? DecisionSummary.EditQueued)?.text ?: text)
+  fun rewrite(): QueuedEdit = (operation?.decision as? DecisionSummary.EditQueued)?.let { QueuedEdit(run, it.text, it.dropped) } ?: QueuedEdit(run, text)
 
   val canEdit: Boolean
     get() = author !is MessageAuthor.Guest
@@ -253,7 +254,7 @@ sealed interface DecisionSummary {
   data object MoveQueued : DecisionSummary
 
   @ConsistentCopyVisibility
-  data class EditQueued internal constructor(val run: RunId, val text: String) : DecisionSummary
+  data class EditQueued internal constructor(val run: RunId, val text: String, val dropped: Set<String> = emptySet(), val model: ModelPick? = null) : DecisionSummary
 
   /** [label] is the host's words for the choice, or null when the app names [choice] itself. */
   @ConsistentCopyVisibility

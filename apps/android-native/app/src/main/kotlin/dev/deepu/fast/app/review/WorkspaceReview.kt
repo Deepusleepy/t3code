@@ -116,7 +116,7 @@ internal fun LinkedPullsScreen(core: T3Core, ref: ThreadRef, thread: ThreadSumma
     val detail = selected?.detail
     DetailSheet("Link pull request", { if (!busy) adding = false }) {
       Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp)) {
-        IssueField(input, "URL or number", Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.fieldShape)) {
+        IssueField(input, "URL or number", Modifier.fillMaxWidth()) {
           input = it.take(2048)
           store.dismiss()
         }
@@ -174,7 +174,7 @@ internal fun LinkedList(title: String, rows: List<LinkedPull>, back: () -> Unit,
                 null -> null
               }
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Txt("${row.key.repository.substringAfterLast('/')} #${row.key.number}", Fast.type.footnote.copy(fontSize = 14.sp), colors.foregroundMuted, maxLines = 1)
+                Txt("${row.key.repository.substringAfterLast('/')} #${row.key.number}", Fast.type.footnote.copy(fontSize = 14.sp), colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
                 if (row.watching) Icon(Glyphs.Eye, colors.iconMuted, 14.dp)
                 if (status != null) Txt("· $status", Fast.type.footnote.copy(fontSize = 14.sp), colors.foregroundMuted)
               }

@@ -2,7 +2,8 @@ package dev.deepu.fast.app.review
 
 import dev.deepu.fast.app.search.GlassSearchBar
 import dev.deepu.fast.app.search.searchProgress
-import dev.deepu.fast.app.ui.LocalDockPadding
+import dev.deepu.fast.app.theme.LocalFastPalette
+import dev.deepu.fast.app.theme.ThemePalette
 import dev.deepu.fast.app.ui.IconButton
 
 import dev.deepu.fast.app.nav.LocalDestination
@@ -32,6 +33,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
@@ -156,13 +159,15 @@ fun ReviewHub(
 @Composable
 internal fun ReviewSurface(peer: ReviewPeer, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
   val base = Fast.theme
-  val theme = remember(base, peer) {
+  val palette = LocalFastPalette.current
+  val theme = remember(base, peer, palette) {
     val surface = when (peer) {
       ReviewPeer.Pulls -> FastSurface.Pulls
       ReviewPeer.Issues -> FastSurface.Issues
       ReviewPeer.Workflows -> FastSurface.Workflows
     }
-    val colors = base.colors.copy(screen = surface.canvas(base.colors.isDark), groupedCard = base.colors.card)
+    val screen = if (palette == ThemePalette.Default) surface.canvas(base.colors.isDark) else base.colors.screen
+    val colors = base.colors.copy(screen = screen, groupedCard = base.colors.card)
     FastTheme(colors, { base.syntax }, base.type, base.space, base.radius, base.size, base.motion)
   }
   CompositionLocalProvider(LocalFastTheme provides theme) {
@@ -186,7 +191,9 @@ private fun ReviewBody(
 ) {
   val peer = state.peer
   val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
-  val boundary = top + G.rootHeader + if (peer == ReviewPeer.Workflows) 50.dp else 50.dp
+  val density = LocalDensity.current
+  var header by remember(density) { mutableStateOf(G.rootHeader) }
+  val boundary = top + header + 50.dp
   var choosing by remember(peer) { mutableStateOf(false) }
   var pending by remember(peer) { mutableStateOf<ReviewPeer?>(null) }
   val progress = remember(peer) { Animatable(0f) }
@@ -198,23 +205,24 @@ private fun ReviewBody(
   }
   val mounted by remember(progress) { derivedStateOf { progress.value > 0f } }
   val source = LocalGlassBackdrop.current ?: rememberGlassBackdrop()
-  val dock = LocalDockPadding.current
   Box(Modifier.fillMaxSize()) {
     Backdrop(source, background = Fast.colors.screen) {
       val inset = if (peer == ReviewPeer.Issues) boundary else 0.dp
-      Box(Modifier.fillMaxSize().padding(top = inset, bottom = if (peer == ReviewPeer.Workflows) 0.dp else dock)) {
+      Box(Modifier.fillMaxSize().padding(top = inset)) {
         content(boundary)
       }
     }
     CompositionLocalProvider(LocalGlassBackdrop provides source) {
       Column(Modifier.padding(top = top)) {
-        ReviewHeader(state, refresh, switch, query, onQuery, choosing, back) { choosing = true }
+        Box(Modifier.onSizeChanged { header = with(density) { it.height.toDp() } }) {
+          ReviewHeader(state, refresh, switch, query, onQuery, choosing, back) { choosing = true }
+        }
         filters()
       }
       if (choosing || mounted) {
         BackHandler(enabled = choosing) { choosing = false }
         Box(Modifier.fillMaxSize().modalBarrier { choosing = false }) {
-          Column(Modifier.padding(start = 16.dp, top = top + G.rootHeader).width(232.dp)
+          Column(Modifier.padding(start = 16.dp, top = top + header).width(232.dp)
             .graphicsLayer {
               val progress = progress.value
               transformOrigin = TransformOrigin(.5f, 0f)
@@ -227,7 +235,7 @@ private fun ReviewBody(
               val current = option == peer
               Row(Modifier.fillMaxWidth().height(48.dp).clip(PanelShape(G.menuInner))
                 .then(if (current) Modifier.background(Fast.colors.choice) else Modifier)
-                .semantics { selected = current }.fastClickable(Press.Selection, choosing) {
+                .semantics { selected = current }.fastClickable(Press.Row, choosing) {
                   choosing = false
                   pending = option.takeUnless { current }
                 }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -251,7 +259,7 @@ private fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boolea
   val label = "Search ${peer.title.lowercase()}"
   val progress = searchProgress(list.searching)
   val showSearch by remember(progress) { derivedStateOf { progress.value > 0f } }
-  Row(Modifier.fillMaxWidth().padding(horizontal = G.headerInset).height(G.rootHeader),
+  Row(Modifier.fillMaxWidth().padding(horizontal = G.headerInset).heightIn(min = G.rootHeader),
     Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically) {
     if (list.searching || showSearch) {
       GlassSearchBar(query, { list.update { onQuery(it.take(if (peer == ReviewPeer.Pulls) 2048 else 200)) } },
@@ -260,10 +268,11 @@ private fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boolea
       }
     } else {
       if (back != null) ToolButton(Glyphs.ChevronLeft, "Back", back)
-      Column(Modifier.weight(1f)) {
-        Row(if (switch) Modifier.heightIn(min = if (query.isBlank()) 48.dp else 30.dp).clip(CircleShape)
-          .semantics { stateDescription = if (choosing) "Expanded" else "Collapsed" }.fastClickable(Press.Row, onClick = choose) else Modifier,
-          verticalAlignment = Alignment.CenterVertically) {
+      val title = if (switch) Modifier.heightIn(min = 48.dp).clip(PanelShape(14.dp))
+        .semantics { stateDescription = if (choosing) "Expanded" else "Collapsed" }.fastClickable(Press.Row, onClick = choose)
+        else Modifier
+      Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+        Row(title, verticalAlignment = Alignment.CenterVertically) {
           Txt(peer.title, FastDesign.rootTitle, Fast.colors.foreground, Modifier.weight(1f, false), maxLines = 1)
           if (switch) Icon(Glyphs.ChevronDown, Fast.colors.iconMuted, 18.dp, Modifier.padding(start = 4.dp))
         }
@@ -297,8 +306,9 @@ internal fun FilterBar(views: @Composable () -> Unit, content: @Composable RowSc
 
 @Composable
 internal fun FilterPill(label: String, active: Boolean = false, click: () -> Unit) {
-  Box(Modifier.height(48.dp).widthIn(min = 60.dp).semantics(mergeDescendants = true) { selected = active }.padding(top = 2.dp, bottom = 8.dp)
-    .glassSurface(GlassStyle.Control, G.filterHeight / 2, Fast.colors.control).clip(CircleShape).fastClickable(Press.Selection, onClick = click)) {
+  Box(Modifier.height(48.dp).widthIn(min = 60.dp).semantics(mergeDescendants = true) { selected = active }
+    .fastClickable(Press.Circle, onClick = click).padding(top = 2.dp, bottom = 8.dp)
+    .glassSurface(GlassStyle.Control, G.filterHeight / 2, Fast.colors.control).clip(CircleShape)) {
     Row(Modifier.height(G.filterHeight).padding(start = 14.dp, end = 10.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
       Txt(label, Fast.type.footnoteMedium.copy(fontSize = 14.sp), if (active) Fast.colors.focus else Fast.colors.glassMuted, maxLines = 1)
       Icon(Glyphs.ChevronDown, Fast.colors.glassMuted, 16.dp)

@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.issues
 
+import androidx.compose.foundation.border
 import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.pulls.StartAgent
 import dev.deepu.fast.app.nav.LocalDestination
@@ -182,7 +183,7 @@ internal fun IssueList(
         }) {
       LazyColumn(
         Modifier.fillMaxSize(), state = if (rows.isEmpty() && (!state.hostsLoaded || loading)) rememberLazyListState() else list,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = LocalDockPadding.current + 16.dp),
       ) {
         hosts.forEach { host ->
           val problem = state.problems[host.id]?.words() ?: when (host.link) {
@@ -332,14 +333,17 @@ private fun IssueFilters(
 internal fun Choice(text: String, active: Boolean, click: () -> Unit) {
   Pressable(click, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { selected = active }) {
     Txt(text, Fast.type.labelMedium, if (active) Fast.colors.primaryForeground else Fast.colors.foreground,
-      Modifier.background(if (active) Fast.colors.primary else Fast.colors.groupedCard, CircleShape).padding(horizontal = 10.dp, vertical = 8.dp))
+      Modifier.background(if (active) Fast.colors.primary else Fast.colors.choice, CircleShape).padding(horizontal = 10.dp, vertical = 8.dp))
   }
 }
 
 @Composable
 internal fun IssueField(value: String, label: String, modifier: Modifier = Modifier, lines: Int = 1, update: (String) -> Unit) {
   ValueField(
-    value, update, modifier.heightIn(min = 48.dp).padding(12.dp).semantics { contentDescription = label },
+    value, update, modifier.heightIn(min = 48.dp)
+      .background(Fast.colors.choice, Fast.radius.fieldShape)
+      .border(Fast.size.hairline, Fast.colors.border, Fast.radius.fieldShape)
+      .padding(12.dp).semantics { contentDescription = label },
     textStyle = Fast.type.body.copy(color = Fast.colors.foreground), maxLines = lines,
     cursorBrush = SolidColor(Fast.colors.primaryText),
     decorator = { inner ->
