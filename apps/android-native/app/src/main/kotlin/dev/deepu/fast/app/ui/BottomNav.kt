@@ -5,7 +5,6 @@ import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.glassSurface
 import dev.deepu.fast.app.design.selectionTrack
 import dev.deepu.fast.app.design.fastClickable
-import dev.deepu.fast.app.glass.LocalBlurBand
 import dev.deepu.fast.app.design.FastGeometry as G
 import dev.deepu.fast.app.design.FastPressFeedback
 import androidx.compose.foundation.background
@@ -150,7 +149,7 @@ internal fun FloatingDock(
         }
         val selected = if (tab == RootTab.Settings) tabs.lastIndex else destinations.indexOfFirst { it.id == tab.key }
         BottomNav(tabs, selected, inset, Modifier.weight(1f), height)
-        CompositionLocalProvider(LocalBlurBand provides null) { NewThreadButton(newThread, circle) }
+        NewThreadButton(newThread, circle)
       }
     }
     FastMenu(more, { more = false }) {

@@ -3,22 +3,15 @@ package dev.deepu.fast.app.design
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.withSaveLayer
-import androidx.compose.ui.geometry.Rect
-import kotlinx.coroutines.delay
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.CornerRadius
@@ -26,21 +19,32 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.node.TraversableNode
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.findNearestAncestor
 import androidx.compose.ui.node.invalidateDraw
-import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.node.requireLayoutCoordinates
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.LocalFastTheme
@@ -70,22 +74,23 @@ internal data object PressInput : ModifierNodeElement<PressInputNode>() {
 
 internal class PressInputNode : Modifier.Node(), PointerInputModifierNode, TraversableNode {
   override val traverseKey = PressInput
-  var indication: PointerInputModifierNode? = null
+  internal var listener: ((PointerEvent, PointerEventPass, IntSize) -> Unit)? = null
+  internal var onCancel: (() -> Unit)? = null
 
   override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
-    indication?.onPointerEvent(pointerEvent, pass, bounds)
+    listener?.invoke(pointerEvent, pass, bounds)
   }
 
   override fun onCancelPointerInput() {
-    indication?.onCancelPointerInput()
+    onCancel?.invoke()
   }
 }
 
 internal data object PressTakeover : Interaction
 
 private class PressNode(private val source: InteractionSource, private val target: FastPressFeedback) :
-  Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode, PointerInputModifierNode, LayoutAwareModifierNode {
-  private var opacity: Animatable<Float, AnimationVector1D>? = null
+  Modifier.Node(), DrawModifierNode, LayoutModifierNode, CompositionLocalConsumerModifierNode, PointerInputModifierNode, LayoutAwareModifierNode {
+  private var opacity by mutableStateOf<Animatable<Float, AnimationVector1D>?>(null)
   private var animation: Job? = null
   private var input: PressInputNode? = null
   private var focus: FocusInteraction.Focus? = null
@@ -93,8 +98,11 @@ private class PressNode(private val source: InteractionSource, private val targe
   private var down = Offset.Unspecified
   private var dragged = false
   private var bounds = IntSize.Zero
-  private var dimPaint: Paint? = null
   private var splitEnd = false
+  private var focusStrokeWidth = 0f
+  private var focusStroke: Stroke? = null
+
+  private val dimsLayer get() = target == FastPressFeedback.Circle || target == FastPressFeedback.Outline
 
   override fun onPlaced(coordinates: LayoutCoordinates) {
     if (target == FastPressFeedback.Split) splitEnd = coordinates.positionInParent().x > 0f
@@ -109,7 +117,8 @@ private class PressNode(private val source: InteractionSource, private val targe
     input = (findNearestAncestor(PressInput) as? PressInputNode)?.takeIf {
       it.requireLayoutCoordinates() === requireLayoutCoordinates()
     }
-    input?.indication = this
+    input?.listener = ::handlePointerEvent
+    input?.onCancel = ::handleCancelPointerInput
     coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
       source.interactions.collect { event ->
         when (event) {
@@ -124,13 +133,15 @@ private class PressNode(private val source: InteractionSource, private val targe
             invalidateDraw()
           }
           is PressInteraction.Press -> if (!dragged && target != FastPressFeedback.Selection) {
-            val opacity = opacity ?: Animatable(0f).also { opacity = it; invalidateDraw() }
+            val opacity = opacity ?: Animatable(0f).also {
+              opacity = it
+              if (!dimsLayer) invalidateDraw()
+            }
             press = event
             down = event.pressPosition
             animation?.cancel()
             animation = launch(start = CoroutineStart.UNDISPATCHED) {
               opacity.snapTo(maxOf(opacity.value, .25f))
-              if (target == FastPressFeedback.Row) delay(70)
               if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) opacity.snapTo(1f)
               else opacity.animateTo(1f, tween(60), initialVelocity = 0f)
             }
@@ -157,7 +168,7 @@ private class PressNode(private val source: InteractionSource, private val targe
     animation = coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) { opacity.snapTo(0f) }
   }
 
-  override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+  private fun handlePointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
     val change = pointerEvent.changes.firstOrNull() ?: return
     if (pass == PointerEventPass.Final && change.pressed && change.previousPressed && change.isConsumed && !dragged) {
       dragged = true
@@ -169,19 +180,30 @@ private class PressNode(private val source: InteractionSource, private val targe
     } else if (!change.previousPressed) {
       down = change.position
       dragged = false
-    } else if (!dragged && (change.position - down).getDistance() > with(requireDensity()) { 7.dp.toPx() }) {
+    } else if (!dragged && (change.position - down).getDistance() > currentValueOf(LocalViewConfiguration).touchSlop) {
       dragged = true
       cancelPress()
     }
   }
 
-  override fun onCancelPointerInput() {
+  private fun handleCancelPointerInput() {
     cancelPress()
     dragged = false
   }
 
+  override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+    if (input != null) return
+    handlePointerEvent(pointerEvent, pass, bounds)
+  }
+
+  override fun onCancelPointerInput() {
+    if (input != null) return
+    handleCancelPointerInput()
+  }
+
   override fun onDetach() {
-    input?.indication = null
+    input?.listener = null
+    input?.onCancel = null
     input = null
     opacity = null
     focus = null
@@ -189,28 +211,54 @@ private class PressNode(private val source: InteractionSource, private val targe
     dragged = false
   }
 
+  override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+    val placeable = measurable.measure(constraints)
+    return layout(placeable.width, placeable.height) {
+      if (dimsLayer) {
+        placeable.placeWithLayer(0, 0) {
+          val amount = (opacity?.value ?: 0f).coerceIn(0f, 1f)
+          alpha = 1f - 0.28f * amount
+        }
+      } else {
+        placeable.place(0, 0)
+      }
+    }
+  }
+
   override fun ContentDrawScope.draw() {
-    val amount = (opacity?.value ?: 0f).coerceIn(0f, 1f)
     val keyboard = focus != null && currentValueOf(LocalInputModeManager).inputMode == InputMode.Keyboard
-    if (amount > 0f && (target == FastPressFeedback.Circle || target == FastPressFeedback.Outline)) {
-      val paint = dimPaint ?: Paint().also { dimPaint = it }
-      paint.alpha = 1f - 0.28f * amount
-      drawContext.canvas.withSaveLayer(Rect(Offset.Zero, size), paint) { drawContent() }
-    } else {
-      drawContent()
+    drawContent()
+    if (!dimsLayer) {
+      val amount = (opacity?.value ?: 0f).coerceIn(0f, 1f)
       if (amount > 0f) {
         val color = target.overlay(currentValueOf(LocalFastTheme).colors.isDark)
         if (target == FastPressFeedback.Split) clipRect {
-          drawRoundRect(color, Offset(if (splitEnd) -size.width else 0f, 0f), Size(2 * size.width, size.height),
-            CornerRadius(size.height / 2), alpha = amount)
+          drawRoundRect(
+            color,
+            Offset(if (splitEnd) -size.width else 0f, 0f),
+            Size(2 * size.width, size.height),
+            CornerRadius(size.height / 2),
+            alpha = amount,
+          )
         } else drawRect(color, alpha = amount)
       }
     }
     if (keyboard) {
       val inset = 1.dp.toPx()
-      drawRoundRect(currentValueOf(LocalFastTheme).colors.primaryText, Offset(inset, inset),
-        Size(size.width - 2 * inset, size.height - 2 * inset), CornerRadius(minOf(size.height / 2, 12.dp.toPx())),
-        style = Stroke(2 * inset))
+      val strokeWidth = 2 * inset
+      val stroke = if (focusStrokeWidth == strokeWidth && focusStroke != null) {
+        focusStroke!!
+      } else {
+        focusStrokeWidth = strokeWidth
+        Stroke(strokeWidth).also { focusStroke = it }
+      }
+      drawRoundRect(
+        currentValueOf(LocalFastTheme).colors.primaryText,
+        Offset(inset, inset),
+        Size(size.width - 2 * inset, size.height - 2 * inset),
+        CornerRadius(minOf(size.height / 2, 12.dp.toPx())),
+        style = stroke,
+      )
     }
   }
 }

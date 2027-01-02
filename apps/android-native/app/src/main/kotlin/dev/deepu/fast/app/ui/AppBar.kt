@@ -57,40 +57,40 @@ fun AppBar(
   val top = appBarTop()
   val height = FastGeometry.threadHeader
   val bar: @Composable () -> Unit = {
-    GlassBlurBand(GlassStyle.Control) { band ->
-      Layout(
-        modifier = modifier.fillMaxWidth().padding(top = top).height(height).padding(horizontal = 12.dp).then(band),
-        content = {
-          CompositionLocalProvider(LocalBarButtons provides true) {
-            Box { if (onBack != null) IconButton(Glyphs.ChevronLeft, "Back", onBack) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = actions)
+    Layout(
+      modifier = modifier.fillMaxWidth().padding(top = top).height(height).padding(horizontal = 12.dp),
+      content = {
+        CompositionLocalProvider(LocalBarButtons provides true) {
+          Box { if (onBack != null) IconButton(Glyphs.ChevronLeft, "Back", onBack) }
+          GlassBlurBand(GlassStyle.Control) { band ->
+            Row(band, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = actions)
           }
-          Column(
-            if (onTitle == null) Modifier else Modifier.heightIn(min = 44.dp).tap(onClick = onTitle),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-          ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-              val style = Fast.type.secondaryHeader.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.025f).em)
-              Txt(title, style, Fast.colors.headerForeground, Modifier.weight(1f, fill = false), maxLines = 1)
-              if (onTitle != null) Icon(Glyphs.ChevronDown, Fast.colors.iconMuted, 14.dp)
-            }
-            if (!subtitle.isNullOrEmpty()) {
-              Txt(subtitle, Fast.type.label, if (subtitleAccent) Fast.colors.primaryText else Fast.colors.foregroundMuted, maxLines = 1)
-            }
-          }
-        },
-      ) { children, constraints ->
-        val loose = constraints.copy(minHeight = 0, minWidth = 0)
-        val start = children[0].measure(loose)
-        val end = children[1].measure(loose.copy(maxWidth = (loose.maxWidth - start.width).coerceAtLeast(0)))
-        val reserve = maxOf(start.width, end.width) + 8.dp.roundToPx()
-        val center = children[2].measure(loose.copy(maxWidth = (loose.maxWidth - 2 * reserve).coerceAtLeast(0)))
-        layout(constraints.maxWidth, constraints.maxHeight) {
-          start.placeRelative(0, (height.roundToPx() - start.height) / 2)
-          end.placeRelative(constraints.maxWidth - end.width, (height.roundToPx() - end.height) / 2)
-          center.placeRelative((constraints.maxWidth - center.width) / 2, (height.roundToPx() - center.height) / 2)
         }
+        Column(
+          if (onTitle == null) Modifier else Modifier.heightIn(min = 44.dp).tap(onClick = onTitle),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            val style = Fast.type.secondaryHeader.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.025f).em)
+            Txt(title, style, Fast.colors.headerForeground, Modifier.weight(1f, fill = false), maxLines = 1)
+            if (onTitle != null) Icon(Glyphs.ChevronDown, Fast.colors.iconMuted, 14.dp)
+          }
+          if (!subtitle.isNullOrEmpty()) {
+            Txt(subtitle, Fast.type.label, if (subtitleAccent) Fast.colors.primaryText else Fast.colors.foregroundMuted, maxLines = 1)
+          }
+        }
+      },
+    ) { children, constraints ->
+      val loose = constraints.copy(minHeight = 0, minWidth = 0)
+      val start = children[0].measure(loose)
+      val end = children[1].measure(loose.copy(maxWidth = (loose.maxWidth - start.width).coerceAtLeast(0)))
+      val reserve = maxOf(start.width, end.width) + 8.dp.roundToPx()
+      val center = children[2].measure(loose.copy(maxWidth = (loose.maxWidth - 2 * reserve).coerceAtLeast(0)))
+      layout(constraints.maxWidth, constraints.maxHeight) {
+        start.placeRelative(0, (height.roundToPx() - start.height) / 2)
+        end.placeRelative(constraints.maxWidth - end.width, (height.roundToPx() - end.height) / 2)
+        center.placeRelative((constraints.maxWidth - center.width) / 2, (height.roundToPx() - center.height) / 2)
       }
     }
   }
@@ -111,8 +111,13 @@ internal fun PageBar(height: Dp, overlay: Boolean = false, bar: @Composable () -
     DisposableEffect(host) {
       val render: @Composable () -> Unit = {
         val backdrop = LocalGlassBackdrop.current
+        val solid = if (!overlay) Fast.colors.screen else null
         CompositionLocalProvider(context) {
-          CompositionLocalProvider(LocalGlassBackdrop provides backdrop, LocalBarHost provides null) { current() }
+          CompositionLocalProvider(
+            LocalGlassBackdrop provides backdrop,
+            LocalSolidGlassBackdrop provides solid,
+            LocalBarHost provides null,
+          ) { current() }
         }
       }
       host.bars.add(render)

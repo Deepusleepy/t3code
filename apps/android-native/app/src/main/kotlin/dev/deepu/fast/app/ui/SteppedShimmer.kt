@@ -1,39 +1,43 @@
 package dev.deepu.fast.app.ui
 
 import android.database.ContentObserver
+import android.graphics.Matrix
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.View
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.ui.graphics.LinearGradientShader
-import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.text.style.TextOverflow
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.LinearGradientShader
+import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.deepu.fast.app.theme.Fast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.stateIn
 
 private const val STEPS = 12
 private const val STEP_MS = 112L
@@ -58,6 +62,37 @@ private fun motionEnabled(resolver: android.content.ContentResolver) = callbackF
   resolver.registerContentObserver(Settings.Global.getUriFor(setting), false, observer)
   publish()
   awaitClose { resolver.unregisterContentObserver(observer) }
+}
+
+private class ShimmerBrush(muted: Color, bright: Color) : ShaderBrush() {
+  private val stops = listOf(muted, bright, bright, muted)
+  private val matrix = Matrix()
+  private var shader: Shader? = null
+  private var shaderWidth = 0f
+  private var pendingStep = 0
+
+  override fun createShader(size: Size): Shader {
+    shaderWidth = size.width
+    val band = (size.width * 0.65f).coerceAtLeast(1f)
+    return LinearGradientShader(Offset.Zero, Offset(band, 0f), stops).also {
+      shader = it
+      applyStep(pendingStep, size.width)
+    }
+  }
+
+  fun applyStep(index: Int, fallbackWidth: Float) {
+    pendingStep = index
+    val current = shader ?: return
+    val width = if (shaderWidth > 0f) shaderWidth else fallbackWidth
+    if (index == 0) {
+      matrix.setTranslate(-width * 2f - 100f, 0f)
+    } else {
+      val band = width * 0.65f
+      val x = (width + band) * index / (STEPS + 1) - band
+      matrix.setTranslate(x, 0f)
+    }
+    current.setLocalMatrix(matrix)
+  }
 }
 
 @Composable
@@ -93,19 +128,18 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
       }
     }
   }
-  val index = step.intValue
-  val ink = remember(index, colors, style) {
-    if (index == 0) style.copy(color = colors.foregroundMuted)
-    else style.copy(brush = object : ShaderBrush() {
-      override fun createShader(size: Size): androidx.compose.ui.graphics.Shader {
-        val width = size.width * 0.65f
-        val x = (size.width + width) * index / (STEPS + 1) - width
-        return LinearGradientShader(
-          Offset(x, 0f), Offset(x + width, 0f),
-          listOf(colors.foregroundMuted, colors.foreground, colors.foreground, colors.foregroundMuted),
-        )
-      }
-    })
+  val brush = remember(colors.foregroundMuted, colors.foreground) {
+    ShimmerBrush(colors.foregroundMuted, colors.foreground)
   }
-  BasicText(text, modifier, style = ink, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+  val ink = remember(style, brush) { style.copy(brush = brush) }
+  BasicText(
+    text,
+    modifier.drawWithContent {
+      brush.applyStep(step.intValue, size.width)
+      drawContent()
+    },
+    style = ink,
+    maxLines = maxLines,
+    overflow = TextOverflow.Ellipsis,
+  )
 }

@@ -17,6 +17,7 @@
     android:name=".FastApp"
     android:allowBackup="false"
     android:dataExtractionRules="@xml/data_extraction_rules"
+    android:enableOnBackInvokedCallback="true"
     android:icon="@mipmap/terce_launcher"
     android:roundIcon="@mipmap/terce_launcher"
     android:label="@string/app_name"

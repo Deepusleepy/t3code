@@ -1,16 +1,20 @@
 package dev.deepu.fast.app.glass
 
+import android.graphics.RenderNode
 import android.os.Build
 import android.view.View
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -19,27 +23,29 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.GraphicsContext
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.runtime.RememberObserver
-import androidx.compose.ui.graphics.GraphicsContext
-import androidx.compose.ui.platform.LocalGraphicsContext
-import dev.deepu.fast.app.picker.LocalPickerLayer
 import androidx.compose.ui.layout.onLayoutRectChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.toIntSize
 import androidx.compose.ui.unit.toOffset
+import dev.deepu.fast.app.picker.LocalPickerLayer
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.FastSheetHost
 import dev.deepu.fast.app.ui.anySheetOpen
-import androidx.compose.ui.unit.toIntSize
+import kotlin.math.abs
 import kotlin.math.ceil
 
 private class GlassLayer(private val context: GraphicsContext) : RememberObserver {
@@ -64,12 +70,15 @@ class GlassBackdrop internal constructor(internal val view: View) {
   internal var owner: Any? = null
   internal var layer by mutableStateOf<GraphicsLayer?>(null)
   internal var origin by mutableStateOf(Offset.Zero)
+  internal var liveConsumers by mutableIntStateOf(0)
 }
 
 val LocalGlassBackdrop = compositionLocalOf<GlassBackdrop?> { null }
 private val LocalWindowBackdrop = compositionLocalOf<GlassBackdrop?> { null }
 private val LocalRecording = compositionLocalOf { false }
 internal val LocalCaptureActive = compositionLocalOf { true }
+internal val LocalBackdropFrozen = compositionLocalOf { false }
+internal val LocalSolidGlassBackdrop = compositionLocalOf<Color?> { null }
 
 @Composable
 internal fun WindowGlassHost(enabled: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
@@ -129,16 +138,19 @@ internal fun Backdrop(
   val layer = if (!window || LocalCaptureActive.current && !LocalRecording.current) source?.layer else null
   val owner = remember { Any() }
   val frozen = anySheetOpen()
+  val transitionFrozen = LocalBackdropFrozen.current
   val picker = LocalPickerLayer.current
   val bounds = modifier.fillMaxSize()
   Box(
     if (layer == null || source == null) bounds else bounds
       .onLayoutRectChanged(0, 0) { source.origin = it.positionInRoot.toOffset() }
       .drawWithContent {
-        if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || layer.isReleased || size.minDimension < 2f) {
+        val reuse = (transitionFrozen || picker?.overlay != null || frozen()) && source.owner === owner && layer.size == size.toIntSize()
+        val active = source.liveConsumers > 0 || reuse
+        if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || layer.isReleased || size.minDimension < 2f || !active) {
+          if (source.owner === owner) source.owner = null
           drawContent()
         } else {
-          val reuse = (picker?.overlay != null || window && frozen()) && source.owner === owner && layer.size == size.toIntSize()
           val rendered = glassOperation(GlassTier.Tier2Blurred) {
             if (!reuse) {
               source.recording = true
@@ -166,14 +178,37 @@ internal fun Backdrop(
 internal class GlassSample(style: GlassStyle, density: Float) {
   private val scale = style.sampleScale
   private val padding = ceil(style.sigmaDp * density * scale * 3f)
-  private fun crop(size: Size) = IntSize(ceil(size.width * scale + 2 * padding).toInt(), ceil(size.height * scale + 2 * padding).toInt())
+  internal fun crop(size: Size) = IntSize(ceil(size.width * scale + 2 * padding).toInt(), ceil(size.height * scale + 2 * padding).toInt())
 
-  fun DrawScope.capture(layer: GraphicsLayer, backdrop: GraphicsLayer, delta: Offset, background: Color) {
-    layer.record(crop(size)) {
-      drawRect(background)
-      translate(padding + delta.x * scale, padding + delta.y * scale) {
-        scale(scale, pivot = Offset.Zero) { drawLayer(backdrop) }
+  fun DrawScope.drawCropped(backdrop: GraphicsLayer, delta: Offset, background: Color) {
+    drawRect(background)
+    translate(padding + delta.x * scale, padding + delta.y * scale) {
+      scale(scale, pivot = Offset.Zero) { drawLayer(backdrop) }
+    }
+  }
+
+  @RequiresApi(31)
+  fun DrawScope.captureBaked(
+    rawNode: RenderNode,
+    bakedLayer: GraphicsLayer,
+    drawScope: CanvasDrawScope,
+    backdrop: GraphicsLayer,
+    delta: Offset,
+    background: Color,
+  ) {
+    val cropSize = crop(size)
+    if (cropSize.width <= 0 || cropSize.height <= 0) return
+    rawNode.setPosition(0, 0, cropSize.width, cropSize.height)
+    val recording = rawNode.beginRecording(cropSize.width, cropSize.height)
+    try {
+      drawScope.draw(this, layoutDirection, ComposeCanvas(recording), Size(cropSize.width.toFloat(), cropSize.height.toFloat())) {
+        drawCropped(backdrop, delta, background)
       }
+    } finally {
+      rawNode.endRecording()
+    }
+    bakedLayer.record(cropSize) {
+      drawContext.canvas.nativeCanvas.drawRenderNode(rawNode)
     }
   }
 
@@ -184,9 +219,22 @@ internal class GlassSample(style: GlassStyle, density: Float) {
   }
 }
 
-internal class BlurBand(val style: GlassStyle, val source: GlassBackdrop, val layer: GraphicsLayer, density: Float) {
+internal class BlurBand(val style: GlassStyle, val source: GlassBackdrop, val layer: GraphicsLayer, density: Float) : RememberObserver {
   var origin by mutableStateOf(Offset.Zero)
   val sample = GlassSample(style, density)
+  internal val rawNode: RenderNode? = if (Build.VERSION.SDK_INT >= 31) {
+    RenderNode("glass-band").apply {
+      setClipToBounds(true)
+      setUseCompositingLayer(false, null)
+    }
+  } else null
+  internal val drawScope = CanvasDrawScope()
+
+  override fun onRemembered() = Unit
+  override fun onAbandoned() = onForgotten()
+  override fun onForgotten() {
+    rawNode?.discardDisplayList()
+  }
 }
 
 internal val LocalBlurBand = compositionLocalOf<BlurBand?> { null }
@@ -194,7 +242,8 @@ internal val LocalBlurBand = compositionLocalOf<BlurBand?> { null }
 @Composable
 internal fun GlassBlurBand(style: GlassStyle, content: @Composable (Modifier) -> Unit) {
   val source = LocalGlassBackdrop.current
-  if (source == null) {
+  val solidBackdrop = LocalSolidGlassBackdrop.current
+  if (source == null || solidBackdrop != null) {
     content(Modifier)
     return
   }
@@ -205,24 +254,35 @@ internal fun GlassBlurBand(style: GlassStyle, content: @Composable (Modifier) ->
     if (layer != null) remember(style, source, layer, density) { BlurBand(style, source, layer, density) } else null
   } else null
   val colors = Fast.colors
+  val transitionFrozen = LocalBackdropFrozen.current
   val modifier = if (band == null || Build.VERSION.SDK_INT < 31) Modifier else {
     Modifier.onLayoutRectChanged(0, 0) { band.origin = it.positionInRoot.toOffset() }
       .drawWithCache {
         val layer = band.layer
+        val rawNode = band.rawNode
         glassOperation(GlassTier.Tier2Blurred) {
           layer.clip = true
-          layer.renderEffect = style.filteredBackdrop(density * style.sampleScale, colors.isDark, tier.refractive).asComposeRenderEffect()
+          layer.compositingStrategy = CompositingStrategy.Offscreen
+          layer.renderEffect = null
+          rawNode?.setRenderEffect(style.filteredBackdrop(density * style.sampleScale, colors.isDark, tier.refractive))
         }
         var version = -1L
         var lastDelta = Offset.Unspecified
         onDrawWithContent {
           val backdrop = source.layer
           if (drawContext.canvas.nativeCanvas.isHardwareAccelerated && !source.recording &&
-            backdrop != null && !backdrop.isReleased && backdrop.size != IntSize.Zero && !layer.isReleased
+            backdrop != null && !backdrop.isReleased && backdrop.size != IntSize.Zero && !layer.isReleased && rawNode != null
           ) {
             val delta = source.origin - band.origin
-            if (version != source.backdropVersion || delta != lastDelta) {
-              glassOperation(GlassTier.Tier2Blurred) { with(band.sample) { capture(layer, backdrop, delta, colors.screen) } }
+            val unchangedDelta = lastDelta != Offset.Unspecified && if (transitionFrozen) {
+              abs(delta.x - lastDelta.x) <= 1f && abs(delta.y - lastDelta.y) <= 1f
+            } else {
+              delta == lastDelta
+            }
+            if (version != source.backdropVersion || !unchangedDelta) {
+              glassOperation(GlassTier.Tier2Blurred) {
+                with(band.sample) { captureBaked(rawNode, layer, band.drawScope, backdrop, delta, colors.screen) }
+              }
               version = source.backdropVersion
               lastDelta = delta
             }
