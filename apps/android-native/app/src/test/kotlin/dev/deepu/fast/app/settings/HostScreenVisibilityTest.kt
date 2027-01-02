@@ -15,7 +15,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w412dp-h900dp-xhdpi")
@@ -25,7 +24,6 @@ class HostScreenVisibilityTest {
 
   @Test
   @Config(qualifiers = "w360dp-h800dp-xhdpi")
-  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun largeTextKeepsSaveInlineAndAddressesPrivateUntilOpened() {
     val ref = app.pair()
     compose.setContent {

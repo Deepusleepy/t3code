@@ -1,6 +1,20 @@
--repackageclasses 'o'
+-repackageclasses ''
 -allowaccessmodification
 -renamesourcefileattribute S
+-keepattributes SourceFile,LineNumberTable
+
+-keepclasseswithmembernames,includedescriptorclasses class * {
+  native <methods>;
+}
+
+-keepclassmembers class * implements android.os.Parcelable {
+  public static final ** CREATOR;
+}
+
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+  @androidx.annotation.Keep *;
+}
 
 -assumenosideeffects class kotlin.jvm.internal.Intrinsics {
   public static void checkNotNullParameter(java.lang.Object, java.lang.String);
@@ -25,6 +39,34 @@
   public boolean isAndroid() return true;
 }
 
+-assumevalues class okhttp3.internal.platform.Android10Platform$Companion {
+  public boolean isSupported() return true;
+}
+
+-assumevalues class okhttp3.internal.platform.AndroidPlatform$Companion {
+  public boolean isSupported() return false;
+}
+
+-assumevalues class okhttp3.internal.platform.ConscryptPlatform$Companion {
+  public boolean isSupported() return false;
+}
+
+-assumevalues class okhttp3.internal.platform.BouncyCastlePlatform$Companion {
+  public boolean isSupported() return false;
+}
+
+-assumevalues class okhttp3.internal.platform.OpenJSSEPlatform$Companion {
+  public boolean isSupported() return false;
+}
+
+-assumevalues class okhttp3.internal.platform.android.ConscryptSocketAdapter$Companion {
+  public boolean isSupported() return false;
+}
+
+-assumevalues class okhttp3.internal.platform.android.BouncyCastleSocketAdapter$Companion {
+  public boolean isSupported() return false;
+}
+
 -assumevalues class kotlinx.coroutines.DebugKt {
   static boolean getDEBUG() return false;
   static boolean getASSERTIONS_ENABLED() return false;
@@ -33,3 +75,7 @@
 
 -dontnote kotlinx.serialization.**
 -dontwarn kotlinx.serialization.internal.ClassValueReferences
+-dontwarn androidx.lifecycle.ProcessLifecycleInitializer
+-dontwarn androidx.window.extensions.**
+-dontnote androidx.**
+-dontnote java.lang.invoke.**

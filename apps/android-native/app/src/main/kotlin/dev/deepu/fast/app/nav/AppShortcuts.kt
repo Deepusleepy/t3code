@@ -82,7 +82,7 @@ internal class AppShortcuts(private val context: Context) {
           ShortcutInfo.Builder(context, uri.toString())
             .setShortLabel(WidgetSnapshotStore.displayTitle(entry.title, 32))
             .setLongLabel(entry.title)
-            .setIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
+            .setIcon(Icon.createWithResource(context, R.mipmap.terce_launcher))
             .setRank(rank)
             .setIntent(intent)
             .build()

@@ -48,11 +48,19 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Cache Robolectric artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: robolectric-m2-${{ hashFiles('apps/android-native/app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-m2-
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
         with:
           cache-cleanup: on-success
-          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/native/android' }}
+          cache-read-only: ${{ !((github.event_name == 'push' && github.ref == 'refs/heads/native/android') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
 
       - name: Check static guardrails and bench script tests
         working-directory: apps/android-native
@@ -71,7 +79,7 @@ jobs:
 
       - name: Run core, hostBench, and app test suites
         working-directory: apps/android-native
-        run: ./gradlew -PbenchParallel=true :core:hostBench --rerun :core:jvmTest --rerun :app:testDebugUnitTest --rerun --no-daemon
+        run: ./gradlew -PbenchParallel=true :core:hostBench :core:jvmTest :app:testDebugUnitTest --no-daemon
 
       - name: Publish test counts summary
         if: always()
@@ -132,7 +140,7 @@ jobs:
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
         with:
           cache-cleanup: on-success
-          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/native/android' }}
+          cache-read-only: ${{ !((github.event_name == 'push' && github.ref == 'refs/heads/native/android') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
 
       - name: Build unsigned release APK and run all 6 gates
         working-directory: apps/android-native
@@ -212,7 +220,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.konan
-          key: konan-macos-arm64-${{ hashFiles('apps/android-native/build.gradle.kts') }}
+          key: konan-macos-arm64-${{ hashFiles('apps/android-native/settings.gradle.kts') }}
           restore-keys: |
             konan-macos-arm64-
 
@@ -220,7 +228,7 @@ jobs:
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
         with:
           cache-cleanup: on-success
-          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/native/android' }}
+          cache-read-only: ${{ !((github.event_name == 'push' && github.ref == 'refs/heads/native/android') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
 
       - name: Compile shared core for iOS arm64
         working-directory: apps/android-native

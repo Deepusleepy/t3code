@@ -104,18 +104,26 @@ class BaselineProfileGenerator {
       startActivityAndWait()
       check(device.wait(Until.hasObject(By.desc("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
       device.findObject(By.desc("New thread")).click()
-      check(device.wait(Until.hasObject(By.text("What should the agent do?")), 10_000)) { "New thread did not open" }
+      check(device.wait(Until.hasObject(By.text("Ask anything")), 10_000)) { "New thread did not open" }
       Thread.sleep(500)
       device.pressBack()
       val keyboardTookBack = !device.wait(Until.hasObject(By.desc("Settings")), 2_000)
       if (keyboardTookBack) device.pressBack()
       check(device.wait(Until.hasObject(By.desc("Settings")), 10_000)) { "Back did not reach HomeScreen" }
       device.findObject(By.desc("Settings")).click()
-      check(device.wait(Until.hasObject(By.text("Hosts")), 10_000)) { "Settings did not open" }
+      check(device.wait(Until.hasObject(By.text("Environments")), 10_000)) { "Settings did not open" }
       Thread.sleep(500)
-      checkNotNull(device.findObject(By.textContains(" · "))) { "No host row in Settings" }.click()
-      check(device.wait(Until.hasObject(By.text("Addresses")), 10_000)) { "Host screen did not open" }
+      device.findObject(By.text("Environments")).click()
+      check(device.wait(Until.hasObject(By.text("Connect a computer")), 10_000)) { "Environments did not open" }
       Thread.sleep(500)
+      val hostRow =
+        device.findObject(By.textContains("Connected"))
+          ?: device.findObject(By.textContains("Offline"))
+          ?: device.findObject(By.textContains(" · "))
+      checkNotNull(hostRow) { "No host row in Settings" }.click()
+      check(device.wait(Until.hasObject(By.text("Status & resources")), 10_000)) { "Host screen did not open" }
+      Thread.sleep(500)
+      device.pressBack()
       device.pressBack()
       device.pressBack()
     }

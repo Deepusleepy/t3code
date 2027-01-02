@@ -48,7 +48,7 @@ val benches = listOf("*PerfTest", "*BenchTest", "*BudgetTest")
 val benchesOverSeededHost = listOf("*TimeToCurrentBenchTest", "*ReconnectBenchTest", "*ProofBenchTest", "*AheadBenchTest")
 
 tasks.named<Test>("jvmTest") {
-  maxParallelForks = 3
+  maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(2)
   benches.forEach(filter::excludeTestsMatching)
 }
 
@@ -69,7 +69,9 @@ fun registerBench(name: String, what: String, select: TestFilter.() -> Unit) =
 registerBench("hostBench", "Benches over a seeded host. They mostly wait and gate on counts, so they can run beside other work.") {
   benchesOverSeededHost.forEach(::includeTestsMatching)
 }.configure {
-  if (providers.gradleProperty("benchParallel").orNull == "true") maxParallelForks = 2
+  if (providers.gradleProperty("benchParallel").orNull == "true") {
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
+  }
 }
 registerBench("timedBench", "Benches with time and memory limits. Run them alone.") {
   benches.forEach(::includeTestsMatching)
