@@ -509,7 +509,7 @@ class NewThreadTest {
     first.pickProject(APP)
     first.pickBase("release/2")
     first.edit("Backport")
-    rig.pass(1_000)
+    rig.pass(2_000)
     rig.kill()
     rig.start()
     rig.settle()

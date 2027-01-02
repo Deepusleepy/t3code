@@ -121,7 +121,7 @@ internal class Link(
   val observedRttMs: Long
     get() = answersInMs
 
-  private fun isHighLatency(): Boolean = answersInMs >= bounds.highRttMs || isMetered()
+  private fun isHighLatency(): Boolean = answersInMs >= bounds.highRttMs
 
   val isRunning: Boolean
     get() = job?.isActive == true

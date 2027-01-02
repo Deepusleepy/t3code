@@ -93,7 +93,7 @@ class WorktreeSetupTest {
     rig.host.onStream("subscribeWorktreeSetup") { it.emit(report("running", "pending")) }
     watch(rig, ArrayList())
     rig.screen(rig.ref(1))
-    rig.pass(5_000)
+    rig.pass(6_500)
     val before = rig.host.connections.size
     rig.host.faults.drop { it.connection < before }
     rig.core.touched()
