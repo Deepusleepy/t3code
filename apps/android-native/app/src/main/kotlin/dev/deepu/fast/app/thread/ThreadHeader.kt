@@ -81,6 +81,7 @@ internal fun ThreadHeaderBar(
 }
 
 @Composable
+@NonRestartableComposable
 private fun HeaderStatus(subtitle: String, startedAt: Long?, color: androidx.compose.ui.graphics.Color) {
   val text = if (startedAt == null) subtitle else "$subtitle · " + Format.elapsed(startedAt, LocalTicker.current.now.value)
   Txt(text, FastDesign.threadStatus, color, maxLines = 1)

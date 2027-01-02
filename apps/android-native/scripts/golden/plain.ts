@@ -391,8 +391,9 @@ function emitDef(def: Def): string {
     .map((field) => "  val " + field.name + ": " + kotlinType(field) + defaultOf(field) + ",")
     .join("\n");
   const members = [def.writes ? emitWriter(def) : "", def.reads ? emitReader(def) : ""];
+  const kind = def.reads || def.name === "BranchQuery" ? "internal data class " : "internal class ";
   return [
-    "internal data class " + def.name + "(" + (def.fields.length ? "\n" + ctor + "\n" : "") + ") {",
+    kind + def.name + "(" + (def.fields.length ? "\n" + ctor + "\n" : "") + ") {",
     members.filter(Boolean).join("\n\n"),
     "}",
   ].join("\n");
@@ -456,7 +457,7 @@ function emitReader(def: Def): string {
         " = " +
         (optionalList(field) ? emptyOf(field) : "null"),
     );
-  lines.push("      r.readMembers(Keys) { key ->");
+  lines.push("      r.readMembers(keys) { key ->");
   lines.push("        when (key) {");
   def.fields.forEach((field, index) => {
     const read = readExpr(field.shape, field.type, field.item);
@@ -473,13 +474,13 @@ function emitReader(def: Def): string {
   lines.push("        }");
   lines.push("      }");
   const args = def.fields.map(
-    (field) =>
+    (field, index) =>
       "        " +
       field.name +
       " = " +
       field.name +
       (field.required && !field.nullable && !optionalList(field)
-        ? ' ?: r.fail("missing ' + def.name + "." + field.key + '")'
+        ? " ?: r.missing(keys, " + index + ")"
         : "") +
       ",",
   );
@@ -491,14 +492,9 @@ function emitReader(def: Def): string {
       ")",
   );
   lines.push("    }");
-  lines.push("  }");
   lines.push("");
-  lines.push('  private object Keys : KeyTable("' + def.name + '") {');
-  if (def.fields.length) {
-    lines.push("    init {");
-    for (const field of def.fields) lines.push('      key("' + field.key + '")');
-    lines.push("    }");
-  }
+  const keyArgs = def.fields.map((field) => '"' + field.key + '"').join(", ");
+  lines.push("    private val keys = KeyTable.of(" + keyArgs + ")");
   lines.push("  }");
   return lines.join("\n");
 }
@@ -515,19 +511,16 @@ function emitEnum(name: string, values: Set<string>, reads: boolean): string {
 }
 
 function emitEnumReader(name: string, values: Set<string>): string[] {
+  const tokenArgs = [...values].map((value) => '"' + value + '"').join(", ");
   return [
     "",
     "  companion object {",
     "    fun read(r: JsonReader): " + name + " {",
-    "      val index = r.readToken(Tokens)",
+    "      val index = r.readToken(tokens)",
     "      return if (index < 0) Unknown else entries[index]",
     "    }",
-    "  }",
     "",
-    '  private object Tokens : KeyTable("' + name + '") {',
-    "    init {",
-    ...[...values].map((value) => '      key("' + value + '")'),
-    "    }",
+    "    private val tokens = KeyTable.of(" + tokenArgs + ")",
     "  }",
   ];
 }
@@ -685,12 +678,10 @@ const rpcLines = Object.entries<any>(rpcs).flatMap(([name, rpc]) => {
     fail(name + ": " + payload.name + " is not a payload");
   const isCommand = payload?.fields.some((field) => field.key === "commandId") ?? false;
   const write = payload ? payload.name + "::write" : "NO_PAYLOAD";
-  const holder = name[0]!.toUpperCase() + name.slice(1) + "Rpc";
   return [
-    "  val " + name + " get() = " + holder + ".rpc",
-    "  private object " +
-      holder +
-      " { val rpc = " +
+    "  val " +
+      name +
+      " = " +
       (isCommand ? "CommandRpc" : "Rpc") +
       '("' +
       rpc.tag +
@@ -698,7 +689,7 @@ const rpcLines = Object.entries<any>(rpcs).flatMap(([name, rpc]) => {
       write +
       ", " +
       read +
-      ") }",
+      ")",
   ];
 });
 

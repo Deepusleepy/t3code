@@ -55,6 +55,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
@@ -900,6 +901,7 @@ private fun StartupFailed(reason: StartupFailure, onRetry: () -> Unit, onReset: 
 }
 
 @Composable
+@NonRestartableComposable
 private fun HostNotPairedScreen(onPair: () -> Unit, onBack: () -> Unit) {
   PageScaffold("Thread unavailable", onBack, Modifier.background(Fast.colors.screen)) {
     Box(Modifier.fillMaxSize()) {

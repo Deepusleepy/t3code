@@ -74,7 +74,7 @@ private data class Login(val driver: String, val email: String?, val fingerprint
 private data class LocalAccount(val env: EnvironmentId, val source: String?, val driver: String, val id: String, val fromReport: Boolean)
 private data class AccountKey(val login: Login?, val workspace: String?, val local: LocalAccount?)
 
-private data class Report(val host: HostUsage, val account: UsageAccount) {
+private class Report(val host: HostUsage, val account: UsageAccount) {
   val login = when {
     account.fromReport -> null
     account.email != null -> Login(account.driver, account.email.trim().lowercase(), null)

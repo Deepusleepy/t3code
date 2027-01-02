@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,7 @@ private val pause = Glyph("M9 5v14 M15 5v14")
 private val play = Glyph("M6 4l13 8l-13 8z", filled = true)
 
 @Composable
+@NonRestartableComposable
 private fun Action(text: String, glyph: Glyph? = null, onClick: () -> Unit) {
   Pressable(onClick, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape)) {
     Row(Modifier.padding(horizontal = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {

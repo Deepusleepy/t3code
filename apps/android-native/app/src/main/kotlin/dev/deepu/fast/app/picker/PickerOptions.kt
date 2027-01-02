@@ -208,6 +208,7 @@ private fun PickerSwitch(checked: Boolean, enabled: Boolean) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun OptionDivider() {
   Spacer(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(Fast.size.hairline).background(Fast.colors.separator))
 }

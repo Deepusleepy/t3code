@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -148,6 +149,7 @@ fun FastMenu(
 }
 
 @Composable
+@NonRestartableComposable
 fun FastMenuItem(
   label: String,
   selected: Boolean = false,
@@ -159,6 +161,7 @@ fun FastMenuItem(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun MenuToggle(label: String, checked: Boolean, leading: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
   MenuOption(label, checked, false, true, leading, onClick)
 }
@@ -194,6 +197,7 @@ private fun Modifier.clipMenu(shape: PanelShape) = drawWithCache {
 private val optionShape = PanelShape(G.menuInner)
 
 @Composable
+@NonRestartableComposable
 private fun MenuOption(
   label: String,
   checked: Boolean,
@@ -260,6 +264,7 @@ internal fun AnchoredMenu(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun MenuHeading(title: String, divider: Boolean = false) {
   if (divider) {
     Spacer(Modifier.padding(horizontal = 6.dp, vertical = 4.dp).fillMaxWidth()

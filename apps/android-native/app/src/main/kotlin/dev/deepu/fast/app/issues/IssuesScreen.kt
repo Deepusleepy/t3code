@@ -217,7 +217,10 @@ internal fun IssueList(
             else -> EmptyState("No issues", "Refresh to check for new issues.")
           }
         }
-        itemsIndexed(rows, key = { _, row -> row.entry.ref.identity.toString() }, contentType = { _, _ -> "issue" }) { index, row ->
+        itemsIndexed(rows, key = { _, row ->
+          val scope = row.entry.ref.scope.canonical
+          "${scope.tracker}\u0000${scope.host}\u0000${scope.scope}\u0000${row.entry.ref.instance.orEmpty()}\u0000${row.entry.ref.key.trim().lowercase()}"
+        }, contentType = { _, _ -> "issue" }) { index, row ->
           Box(Modifier.groupRow(index == 0, index == rows.lastIndex)) {
             IssueRowContent(row.entry, row.stale, row.online, if (active.computer == null) labels[row.entry.ref.environment] else null) { store.select(row.entry.ref) }
           }
@@ -317,7 +320,10 @@ private fun IssueFilters(
           }
         }
         if (scopes.isNotEmpty()) item("scopes", "divider") { GroupedDivider() }
-        items(scopes, key = { "scope:${it.canonical}" }, contentType = { "choice" }) { scope ->
+        items(scopes, key = {
+          val scope = it.canonical
+          "scope:${scope.tracker}\u0000${scope.host}\u0000${scope.scope}"
+        }, contentType = { "choice" }) { scope ->
           FastMenuItem("${scope.host}/${scope.scope}", draft.project?.canonical == scope.canonical,
             leading = { ProjectChip(scope.scope.substringAfterLast('/')) }) {
             select(draft.copy(project = scope, projectId = null))
@@ -330,6 +336,7 @@ private fun IssueFilters(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Choice(text: String, active: Boolean, click: () -> Unit) {
   Pressable(click, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { selected = active }) {
     Txt(text, Fast.type.labelMedium, if (active) Fast.colors.primaryForeground else Fast.colors.foreground,
@@ -338,6 +345,7 @@ internal fun Choice(text: String, active: Boolean, click: () -> Unit) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun IssueField(value: String, label: String, modifier: Modifier = Modifier, lines: Int = 1, update: (String) -> Unit) {
   ValueField(
     value, update, modifier.heightIn(min = 48.dp)
@@ -356,6 +364,7 @@ internal fun IssueField(value: String, label: String, modifier: Modifier = Modif
 }
 
 @Composable
+@NonRestartableComposable
 internal fun IssueHeader(entry: IssueEntry) {
   val scope = entry.ref.scope
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -376,6 +385,7 @@ internal fun IssueHeader(entry: IssueEntry) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Notice(text: String) {
   Txt(text, Fast.type.footnote, Fast.colors.foreground,
     Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.background(Fast.colors.statusAmber.copy(alpha = 0.12f), Fast.radius.fieldShape).padding(12.dp))

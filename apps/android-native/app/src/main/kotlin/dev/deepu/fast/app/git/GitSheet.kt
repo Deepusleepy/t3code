@@ -293,6 +293,7 @@ private fun GitContent(
 }
 
 @Composable
+@NonRestartableComposable
 private fun Field(label: String, value: String, enabled: Boolean, multiline: Boolean = false, change: (String) -> Unit) {
   val colors = Fast.colors
   ValueField(
@@ -309,6 +310,7 @@ private fun Field(label: String, value: String, enabled: Boolean, multiline: Boo
 }
 
 @Composable
+@NonRestartableComposable
 private fun Action(label: String, enabled: Boolean, modifier: Modifier = Modifier, click: () -> Unit) {
   val colors = Fast.colors
   Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 4.dp)
@@ -318,6 +320,7 @@ private fun Action(label: String, enabled: Boolean, modifier: Modifier = Modifie
 }
 
 @Composable
+@NonRestartableComposable
 private fun Badge(label: String, modifier: Modifier) {
   Txt(label, Fast.type.labelMediumTnum, Fast.colors.foreground, modifier.background(Fast.colors.choice, CircleShape).padding(horizontal = 12.dp, vertical = 5.dp))
 }
@@ -325,11 +328,13 @@ private fun Badge(label: String, modifier: Modifier) {
 private fun Modifier.announce() = semantics { liveRegion = LiveRegionMode.Polite }
 
 @Composable
+@NonRestartableComposable
 private fun Loading(text: String) {
   SteppedShimmer(text, Fast.type.footnoteMedium, Modifier.padding(vertical = 8.dp).announce(), maxLines = 2)
 }
 
 @Composable
+@NonRestartableComposable
 private fun Notice(text: String, error: Boolean) {
   Txt(text, Fast.type.footnoteMedium, if (error) Fast.colors.dangerForeground else Fast.colors.foreground, Modifier.padding(12.dp).announce(), maxLines = 4)
 }

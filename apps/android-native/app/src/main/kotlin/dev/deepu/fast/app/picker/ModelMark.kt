@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import dev.deepu.fast.app.ui.Txt
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -47,6 +48,7 @@ internal fun ModelPick?.usageModes(row: ModelFacts?, driver: String): UsageModes
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ModelMark(driver: String, modes: UsageModes) {
   Row(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
     ProviderMark(driver, size = 20.dp, onGlass = LocalGlass.current.tier.capturesBackdrop)

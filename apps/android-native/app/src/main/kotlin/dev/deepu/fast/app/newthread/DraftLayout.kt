@@ -116,6 +116,7 @@ internal fun CheckoutRow(checkout: String, branch: String?, enabled: Boolean, op
 }
 
 @Composable
+@NonRestartableComposable
 private fun Selector(icon: Glyph, label: String, enabled: Boolean, click: () -> Unit) {
   val color = Fast.colors.foregroundMuted
   Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).fastClickable(FastPressFeedback.Row, enabled, click),

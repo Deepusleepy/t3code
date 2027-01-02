@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -163,6 +164,7 @@ fun ComposerSuggestions(
 }
 
 @Composable
+@NonRestartableComposable
 private fun SuggestionRow(item: Suggestion, marker: Char, onClick: () -> Unit) {
   val glyph = if (marker == '#') Glyphs.PullRequest else when (item.kind) {
     Kind.Command -> Glyphs.Terminal

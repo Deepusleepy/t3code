@@ -18,7 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlin.io.encoding.Base64
 
 data class CloudEnvironment(val id: EnvironmentId, val label: String, val origin: Origin, val linkedAtMs: Long)
-data class CloudStatus(val online: Boolean, val origin: Origin, val checkedAtMs: Long)
+class CloudStatus(val online: Boolean, val origin: Origin, val checkedAtMs: Long)
 class HostRequest internal constructor(
   val account: CloudAccount,
   val id: String,

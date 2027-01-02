@@ -270,6 +270,7 @@ private fun ReviewList(changes: Changes, review: Review, query: String, top: Dp,
 }
 
 @Composable
+@NonRestartableComposable
 internal fun HunkHeader(text: String) {
   Txt(text, Fast.type.captionMono.copy(letterSpacing = 0.sp), Fast.colors.foregroundMuted,
     Modifier.fillMaxWidth().background(Fast.colors.groupedCard).padding(horizontal = 16.dp, vertical = 8.dp))
@@ -318,6 +319,7 @@ internal fun FileHeader(entry: Entry) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Action(text: String, enabled: Boolean = true, press: () -> Unit) {
   Box(Modifier.clip(CircleShape).fastClickable(Press.Row, enabled, press).heightIn(min = Fast.size.touch).padding(horizontal = Fast.space.unit * 2), contentAlignment = Alignment.Center) {
     Txt(text, Fast.type.footnoteMedium, if (enabled) Fast.colors.primaryText else Fast.colors.foregroundMuted, maxLines = 1)

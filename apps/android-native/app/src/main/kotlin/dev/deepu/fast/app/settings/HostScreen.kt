@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -236,6 +237,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ResourceCard(
   inset: Modifier, model: EnvironmentModel, status: HostStatus, resources: List<String>, actions: @Composable () -> Unit,
 ) {
@@ -356,6 +358,7 @@ private fun AboutBlock(model: EnvironmentModel, facts: HostFacts?) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun Fact(name: String, value: String) {
   val theme = Fast.theme
   Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit / 2)) {

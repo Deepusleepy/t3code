@@ -11,6 +11,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.usage.*
 
 @Composable
+@NonRestartableComposable
 internal fun AccessCard(request: UsageAccessRequest, computer: String, enabled: Boolean, send: (UsageAction) -> Unit) {
   UsageCard {
     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

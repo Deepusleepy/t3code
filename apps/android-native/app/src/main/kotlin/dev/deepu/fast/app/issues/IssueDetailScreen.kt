@@ -136,6 +136,7 @@ fun IssueDetailScreen(
 }
 
 @Composable
+@NonRestartableComposable
 private fun ActivityItem(activity: IssueActivity, open: (IssueReference) -> Unit) {
   val at = activity.createdAt
   val time = if (at.isPresent) Format.messageTime(at.epochMs, System.currentTimeMillis(), true) else null

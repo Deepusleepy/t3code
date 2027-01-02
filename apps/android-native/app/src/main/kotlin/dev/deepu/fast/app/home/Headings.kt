@@ -2,6 +2,7 @@ package dev.deepu.fast.app.home
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,6 +23,7 @@ import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.present.ProjectFolderBlock
 
 @Composable
+@NonRestartableComposable
 internal fun FolderHeader(block: ProjectFolderBlock, onToggle: () -> Unit) {
   val theme = Fast.theme
   Row(
@@ -41,6 +43,7 @@ internal fun FolderHeader(block: ProjectFolderBlock, onToggle: () -> Unit) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun PreviewToggle(block: ProjectFolderBlock, onToggle: () -> Unit) {
   Pressable(onToggle, Modifier.padding(horizontal = Fast.space.rowOuterH).fillMaxWidth().clip(Fast.radius.buttonShape).heightIn(min = 48.dp)) {
     Txt(if (block.canShowLess) "Show less" else "Show more", Fast.type.labelMedium, Fast.colors.primaryText)

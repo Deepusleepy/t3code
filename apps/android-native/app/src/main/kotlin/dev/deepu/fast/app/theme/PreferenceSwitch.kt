@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -26,6 +27,7 @@ import dev.deepu.fast.app.ui.Txt
 private val switchMotion = FastMotion.spec<Float>(FastMotion.CONTROL)
 
 @Composable
+@NonRestartableComposable
 internal fun PreferenceSwitch(
   title: String,
   checked: Boolean,

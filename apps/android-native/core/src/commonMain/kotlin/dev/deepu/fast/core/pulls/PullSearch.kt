@@ -46,7 +46,7 @@ data class PullSearch(
 
 private val pullUrl = Regex("""https?://([^/\s]+)/([^?#\s]+?)/(?:pulls?|-/merge_requests|merge_requests|pull-requests)/(\d+)(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
 
-data class PullLookup(val number: Int, val repository: String?) {
+class PullLookup(val number: Int, val repository: String?) {
   fun matches(entry: PullRequestEntry) = entry.key.number == number &&
     (repository == null || repository.equals(entry.key.repositoryKey, true) ||
       pullUrl.matchEntire(entry.url)?.let { it.groupValues[1] + "/" + it.groupValues[2] }.equals(repository, true))

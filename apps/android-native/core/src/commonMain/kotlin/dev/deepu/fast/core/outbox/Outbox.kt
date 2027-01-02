@@ -53,7 +53,7 @@ enum class Reopened {
 class Seen(val operation: OperationId, val attempt: Long)
 
 sealed interface ControlResult {
-  data class Stored(val id: OperationId) : ControlResult
+  class Stored(val id: OperationId) : ControlResult
 
   /** The thread already holds a control for that request or run. Nothing was stored or sent. */
   data class Duplicate(val holder: OperationId) : ControlResult

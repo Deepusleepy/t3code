@@ -173,6 +173,7 @@ internal val PeopleGlyph = Glyph("M2 20v-1a6 5 0 0 1 6 -5h2a6 5 0 0 1 6 5v1 M5 7
 internal val UnpinGlyph = Glyph("M3 3l18 18 M14.5 4l5.5 5.5 M15 4.5l-3.5 3.5 M19.5 9.5l-3.5 3.5 M8.5 9.5L7 10l-1.5 1.5 7 7L14 17l.5 -1.5 M9 15l-4.5 4.5")
 
 @Composable
+@NonRestartableComposable
 internal fun RowScope.FooterDivider() {
   Spacer(Modifier.align(Alignment.CenterVertically).width(Fast.size.hairline).height(16.dp).background(Fast.colors.separator))
 }
@@ -200,6 +201,7 @@ internal fun DetailsFrame(
 }
 
 @Composable
+@NonRestartableComposable
 private fun PullDownPanel(top: Dp, progress: () -> Float, motion: DetailsMotion?, content: @Composable ColumnScope.() -> Unit) {
   Column(
     Modifier.padding(top = top + 6.dp, start = 16.dp, end = 16.dp, bottom = 12.dp).navigationBarsPadding()
@@ -214,6 +216,7 @@ private fun PullDownPanel(top: Dp, progress: () -> Float, motion: DetailsMotion?
 }
 
 @Composable
+@NonRestartableComposable
 internal fun DetailsLead(text: String, project: String?, branch: String?, action: (() -> Unit)? = null) {
   val colors = Fast.colors
   Column(Modifier.fillMaxWidth().clip(PanelShape(G.menuInner))
@@ -235,11 +238,13 @@ internal fun DetailsLead(text: String, project: String?, branch: String?, action
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SectionRule() {
   Spacer(Modifier.fillMaxWidth().padding(vertical = 3.dp).height(Fast.size.hairline).background(Fast.colors.separator))
 }
 
 @Composable
+@NonRestartableComposable
 internal fun DetailRow(glyph: Glyph, label: String, value: String? = null, enabled: Boolean = true, driver: String? = null, onClick: (() -> Unit)? = null) {
   val colors = Fast.colors
   val action = if (onClick == null) Modifier else Modifier.fastClickable(FastPressFeedback.Row, enabled, onClick)

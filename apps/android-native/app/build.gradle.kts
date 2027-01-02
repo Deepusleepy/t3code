@@ -203,6 +203,16 @@ androidComponents {
   onVariants(selector().withBuildType("release")) { variant ->
     variant.packaging.dex.useLegacyPackaging.set(true)
     variant.androidResources.noCompress.add("classes.dex")
+    val stripDataClassToString = tasks.register<StripDataClassToStringTask>("strip${variant.name.replaceFirstChar(Char::uppercase)}DataClassToString")
+    variant.artifacts
+      .forScope(ScopedArtifacts.Scope.ALL)
+      .use(stripDataClassToString)
+      .toTransform(
+        ScopedArtifact.CLASSES,
+        StripDataClassToStringTask::allJars,
+        StripDataClassToStringTask::allDirs,
+        StripDataClassToStringTask::output,
+      )
 
     verifyReleaseHasNoPerfMarks.configure {
       mapping.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE))
@@ -581,6 +591,10 @@ baselineProfile {
 
 composeCompiler {
   stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+  if (!benchBuild) {
+    includeSourceInformation.set(false)
+    includeTraceMarkers.set(false)
+  }
   if (composeMetrics) {
     val outDir = layout.buildDirectory.dir("compose_compiler")
     metricsDestination.set(outDir)

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.compositionLocalWithComputedDefaultOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -158,6 +159,7 @@ fun QueuedThumb(messageId: String, chip: AttachmentChip, size: Dp, modifier: Mod
 }
 
 @Composable
+@NonRestartableComposable
 private fun RemoveImage(name: String, modifier: Modifier, onRemove: () -> Unit) {
   val theme = Fast.theme
   Pressable(onClick = onRemove, modifier = modifier.size(theme.size.iconSmall * 2), label = "Remove $name") {
@@ -169,6 +171,7 @@ private fun RemoveImage(name: String, modifier: Modifier, onRemove: () -> Unit) 
 
 /** Says that images stored for a draft could not be read and are kept, with a way to try again. */
 @Composable
+@NonRestartableComposable
 fun UnreadImages(onRetry: () -> Unit, modifier: Modifier = Modifier) {
   val theme = Fast.theme
   Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {

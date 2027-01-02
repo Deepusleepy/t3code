@@ -199,6 +199,7 @@ internal fun LinkedList(title: String, rows: List<LinkedPull>, back: () -> Unit,
 }
 
 @Composable
+@NonRestartableComposable
 private fun WorkspaceHeading(label: String, count: Int) {
   Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 20.dp, bottom = 8.dp)) {
     Txt(label, Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.weight(1f))

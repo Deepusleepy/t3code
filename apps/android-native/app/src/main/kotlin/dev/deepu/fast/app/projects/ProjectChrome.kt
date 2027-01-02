@@ -31,6 +31,7 @@ internal fun computerIcon(label: String) =
   if (label.contains("book", true) || label.contains("laptop", true)) Laptop else Desktop
 
 @Composable
+@NonRestartableComposable
 internal fun ToolbarButton(glyph: Glyph, label: String, onClick: () -> Unit, enabled: Boolean = true) {
   Box(
     Modifier.size(FastGeometry.toolbarCircle).glassSurface(GlassStyle.Control, 22.dp)
@@ -89,6 +90,7 @@ internal fun SettingsPage(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SectionCard(
   modifier: Modifier = Modifier, header: String? = null, footer: String? = null,
   content: @Composable ColumnScope.() -> Unit,
@@ -97,11 +99,13 @@ internal fun SectionCard(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SectionDivider(inset: Dp = 14.dp) {
   SettingDivider(inset)
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SectionRow(
   title: String, modifier: Modifier = Modifier, subtitle: String? = null, value: String? = null,
   leading: (@Composable () -> Unit)? = null, trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null,
@@ -110,6 +114,7 @@ internal fun SectionRow(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun PillButton(
   label: String, tone: ButtonTone, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
 ) {

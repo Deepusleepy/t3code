@@ -153,11 +153,13 @@ internal fun PageBar(height: Dp, overlay: Boolean = false, bar: @Composable () -
 }
 
 @Composable
+@NonRestartableComposable
 internal fun PageOverlay(content: @Composable () -> Unit) {
   PageBar(0.dp, overlay = true, bar = content)
 }
 
 @Composable
+@NonRestartableComposable
 internal fun PageScaffold(
   title: String,
   onBack: () -> Unit,

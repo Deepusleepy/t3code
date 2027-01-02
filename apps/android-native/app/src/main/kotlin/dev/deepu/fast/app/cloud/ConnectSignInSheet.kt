@@ -18,6 +18,7 @@ import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -135,6 +136,7 @@ private fun LoginField(factor: Factor?, controller: ConnectController, enabled: 
 }
 
 @Composable
+@NonRestartableComposable
 internal fun InlineError(message: String) {
   Txt(message, Fast.type.footnote, Fast.colors.dangerForeground, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
 }

@@ -52,12 +52,12 @@ internal data class HandoffOption(
   val scratch: Boolean = false,
 )
 
-internal data class StartMove(val threadId: ThreadId, val environmentId: EnvironmentId, val projectId: ProjectId?, val requestId: String?)
+internal class StartMove(val threadId: ThreadId, val environmentId: EnvironmentId, val projectId: ProjectId?, val requestId: String?)
 internal data class MoveRequest(val threadId: ThreadId, val itemId: String)
 internal data class RequestStatus(val request: MoveRequest, val pending: Boolean)
 internal data class CancelMove(val threadId: ThreadId, val handoffId: String)
-internal data class Transfer(val environmentId: EnvironmentId, val state: HandoffState)
-internal data class SourceThread(val id: ThreadId, val transfer: Transfer?, val fenced: Boolean)
+internal class Transfer(val environmentId: EnvironmentId, val state: HandoffState)
+internal class SourceThread(val id: ThreadId, val transfer: Transfer?, val fenced: Boolean)
 
 internal fun HandoffOption.target(
   source: ProjectCheckout,

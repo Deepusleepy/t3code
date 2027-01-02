@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -55,6 +56,7 @@ fun Modifier.scrollEdgeMask(
 }
 
 @Composable
+@NonRestartableComposable
 fun HeaderGuard(
   canvas: Color,
   headerBottom: Dp,

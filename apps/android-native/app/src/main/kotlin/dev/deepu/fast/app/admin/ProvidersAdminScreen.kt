@@ -42,7 +42,7 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
     if (visible.isNotEmpty() && accounts.isEmpty() && visible.all { it.problem == null && !it.busy }) {
       item("providers-empty", contentType = "empty") { EmptyState("No providers", "No provider instances found on these computers.") }
     }
-    items(accounts.entries.toList(), key = { it.key.toString() }, contentType = { "account" }) { (_, hosts) ->
+    items(accounts.entries.toList(), key = { "${it.key.driver}\u0000${it.key.identity}\u0000${it.key.workspace.orEmpty()}" }, contentType = { "account" }) { (_, hosts) ->
       val first = hosts.first().provider
       SettingsGroupCard {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -88,6 +88,7 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
 }
 
 @Composable
+@NonRestartableComposable
 private fun ProviderInstance(row: AdminRow, provider: AdminProvider, store: AdminStore, accounts: () -> Unit, confirm: (Boolean) -> Unit) {
   val active = row.setup?.takeIf { it.instanceId == provider.id }
   val available = row.writable && row.setup == null

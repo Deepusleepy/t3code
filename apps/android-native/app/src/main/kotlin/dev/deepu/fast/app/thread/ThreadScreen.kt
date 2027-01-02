@@ -56,6 +56,7 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
@@ -605,6 +606,7 @@ internal fun ThreadTools(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun RowScope.FooterCell(label: String, enabled: Boolean = true, onClick: () -> Unit) {
   val icon = when (label) {
     "Pin" -> Glyphs.Pin
@@ -669,6 +671,7 @@ private val CATCHING_UP = setOf(ThreadStatus.Opening, ThreadStatus.Syncing, Thre
 internal const val CATCHES_UP_SILENTLY_MS = 1_500L
 
 @Composable
+@NonRestartableComposable
 private fun ThreadEmpty(status: ThreadStatus, isLoaded: Boolean, modifier: Modifier) {
   when (status) {
     ThreadStatus.Opening, ThreadStatus.Syncing, ThreadStatus.Retrying, ThreadStatus.Recovering ->
@@ -682,6 +685,7 @@ private fun ThreadEmpty(status: ThreadStatus, isLoaded: Boolean, modifier: Modif
 }
 
 @Composable
+@NonRestartableComposable
 private fun ScrollToEndButton(handle: TranscriptHandle) {
   if (!handle.atEnd) {
     val theme = Fast.theme
@@ -1083,6 +1087,7 @@ private val requestByKeySaver =
   listSaver<MutableMap<String, String>, String>({ it.flatMap { (key, request) -> listOf(key, request) } }, { it.chunked(2).associateTo(mutableMapOf()) { (key, request) -> key to request } })
 
 @Composable
+@NonRestartableComposable
 internal fun CardStepper(requests: List<RequestCard>, shown: RequestCard, onSelect: (RequestCard) -> Unit) {
   val theme = Fast.theme
   val at = requests.indexOf(shown)
@@ -1094,6 +1099,7 @@ internal fun CardStepper(requests: List<RequestCard>, shown: RequestCard, onSele
 }
 
 @Composable
+@NonRestartableComposable
 internal fun RequestCardView(card: RequestCard, status: ThreadStatus, owner: String?, handle: ThreadHandle, composer: ComposerModel?) {
   when (card) {
     is ApprovalCard ->

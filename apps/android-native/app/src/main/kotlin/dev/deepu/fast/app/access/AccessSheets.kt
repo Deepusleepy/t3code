@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,11 +61,13 @@ private fun expired(epochMs: Long): Boolean {
 internal fun expiry(epochMs: Long, ended: Boolean = expired(epochMs)) = if (ended) "Expired ${date(epochMs)}" else "Expires ${date(epochMs)}"
 
 @Composable
+@NonRestartableComposable
 internal fun Note(text: String, error: Boolean = false) {
   Txt(text, Fast.type.footnote, if (error) Fast.colors.dangerForeground else Fast.colors.foregroundMuted)
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Action(label: String, tone: ButtonTone = ButtonTone.Secondary, enabled: Boolean = true, click: () -> Unit) {
   PillButton(label, tone, click, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled)
 }
@@ -175,6 +178,7 @@ internal fun PairingSheet(
 }
 
 @Composable
+@NonRestartableComposable
 fun GuestShareSheet(
   store: AccessAdminStore,
   thread: ThreadRef,
@@ -204,6 +208,7 @@ fun GuestShareSheet(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun GuestShareSheet(
   store: AccessAdminStore,
   machine: MachineAccess,

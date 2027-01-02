@@ -93,6 +93,7 @@ internal fun Modifier.pressTarget(
 }
 
 @Composable
+@NonRestartableComposable
 fun Pressable(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
@@ -115,6 +116,7 @@ fun Pressable(
 }
 
 @Composable
+@NonRestartableComposable
 fun IconButton(
   glyph: Glyph,
   label: String,
@@ -136,6 +138,7 @@ fun IconButton(
 enum class ButtonTone { Primary, Secondary, Danger }
 
 @Composable
+@NonRestartableComposable
 fun FastButton(
   label: String,
   tone: ButtonTone,
@@ -170,6 +173,7 @@ fun Dot(color: Color, size: Dp, modifier: Modifier = Modifier) {
 }
 
 @Composable
+@NonRestartableComposable
 fun EmptyState(title: String, detail: String, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
   val type = Fast.type
   val colors = Fast.colors

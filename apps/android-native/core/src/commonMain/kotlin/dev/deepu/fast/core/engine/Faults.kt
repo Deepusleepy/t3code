@@ -16,7 +16,7 @@ sealed interface StreamFault {
   data class Rejected(val detail: String, val form: OptIn?) : StreamFault
 
   /** A chunk the codec could not read. Every value in it is lost, so the stream asks fresh. */
-  data class Undecodable(val detail: String, val form: OptIn?) : StreamFault
+  class Undecodable(val detail: String, val form: OptIn?) : StreamFault
 
   /** Replay arrived for a base that could not be proven. */
   data class BaseRefused(val mismatch: BaseMismatch) : StreamFault
@@ -30,24 +30,24 @@ sealed interface StreamFault {
   data class Refused(val kind: RefusalKind, val detail: String) : StreamFault
 
   /** Decoded work outgrew its budget although credit was withheld. */
-  data class Overflow(val pendingBytes: Long) : StreamFault
+  class Overflow(val pendingBytes: Long) : StreamFault
 
   /** A form faulted too often and is off for as long as the host stays on this build. */
   data class FormDisabled(val form: OptIn) : StreamFault
 
   /** The stream stopped retrying. A new session or a new lease starts it again. */
-  data class GaveUp(val reason: String) : StreamFault
+  class GaveUp(val reason: String) : StreamFault
 
   /** A reply for a request that is no longer the one outstanding. Dropped, never merged. */
   data class StaleFill(val cursor: String) : StreamFault
 
-  data class FillFailed(val reason: String) : StreamFault
+  class FillFailed(val reason: String) : StreamFault
 
   /** The list told of [listed] while the thread stood still at [held] and called itself current. It was asked for again. */
   data class FellBehind(val listed: Long, val held: Long) : StreamFault
 
   /** The state could not be turned into a cache entry. It stays in memory and nothing was written. */
-  data class StoreFailed(val reason: String) : StreamFault
+  class StoreFailed(val reason: String) : StreamFault
 }
 
 fun interface FaultSink {

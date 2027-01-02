@@ -3,6 +3,7 @@ package dev.deepu.fast.app.theme
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -119,6 +120,7 @@ private fun glyphStroke(width: Float): Stroke {
 }
 
 @Composable
+@NonRestartableComposable
 fun Icon(glyph: Glyph, tint: Color, size: Dp, modifier: Modifier = Modifier, strokeWidth: Float = 2f) {
   val style = if (glyph.filled) Fill else glyphStroke(strokeWidth)
   Spacer(modifier.size(size).drawBehind { drawGlyph(glyph, tint, this.size.width, style) })

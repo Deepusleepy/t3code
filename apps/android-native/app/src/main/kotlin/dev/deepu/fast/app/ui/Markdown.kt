@@ -119,6 +119,7 @@ fun MdInline.toAnnotated(palette: MdPalette, opensFiles: Boolean = false): Annot
 private fun MdInline.isLinked(start: Int, end: Int): Boolean = spans.any { it.style == InlineStyle.Link && it.start <= start && it.end >= end }
 
 @Composable
+@NonRestartableComposable
 fun MarkdownBlocks(blocks: List<MdBlock>, palette: MdPalette, modifier: Modifier = Modifier, unfinishedLine: Boolean = false) {
   Column(modifier, verticalArrangement = Arrangement.spacedBy(Fast.space.blockGap)) {
     blocks.forEachIndexed { index, block -> MarkdownBlock(block, palette, unfinishedLine = unfinishedLine && index == blocks.lastIndex) }
@@ -199,6 +200,7 @@ fun highlighted(code: String, spans: List<CodeSpan>, syntax: SyntaxColors): Anno
 }
 
 @Composable
+@NonRestartableComposable
 private fun CodeBlock(block: MdCode, palette: MdPalette, sideways: ScrollState) {
   val theme = Fast.theme
   Column(Modifier.fillMaxWidth()) {
@@ -319,6 +321,7 @@ private fun Modifier.sharesWidth(cut: CutBlock): Modifier =
 
 /** One piece of a long reply. A code block's pieces read as one block whose header copies all of it. */
 @Composable
+@NonRestartableComposable
 fun MarkdownPiece(
   block: MdBlock, palette: MdPalette, cut: CutBlock?, unfinishedLine: Boolean,
   piece: ReplyPiece? = null, part: MdBlock = block,
@@ -374,6 +377,7 @@ private fun Modifier.cutAway(above: Dp, below: Dp): Modifier =
     }
 
 @Composable
+@NonRestartableComposable
 private fun MdListView(block: MdList, palette: MdPalette, unfinishedLine: Boolean) {
   val type = Fast.type
   val space = Fast.space
@@ -401,6 +405,7 @@ private fun MdListView(block: MdList, palette: MdPalette, unfinishedLine: Boolea
 }
 
 @Composable
+@NonRestartableComposable
 private fun Quote(block: MdQuote, palette: MdPalette, unfinishedLine: Boolean) {
   val barWidth = Fast.size.quoteBar
   MarkdownBlocks(
@@ -414,6 +419,7 @@ private fun Quote(block: MdQuote, palette: MdPalette, unfinishedLine: Boolean) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun TablePiece(whole: MdTable, part: MdTable, piece: ReplyPiece, palette: MdPalette, cut: CutBlock, unfinishedLine: Boolean) {
   val theme = Fast.theme
   val type = theme.type

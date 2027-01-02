@@ -2,6 +2,7 @@ package dev.deepu.fast.app.prompt
 
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -11,6 +12,7 @@ import dev.deepu.fast.app.ui.GroupedRow
 import dev.deepu.fast.core.prompt.PromptSuggestionsState
 
 @Composable
+@NonRestartableComposable
 fun PromptSuggestionsSettingRow(
   setting: PromptSuggestionsState,
   onChange: (Boolean) -> Unit,

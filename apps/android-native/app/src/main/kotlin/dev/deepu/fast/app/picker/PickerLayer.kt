@@ -55,6 +55,7 @@ internal fun Modifier.composerAnchor(): Modifier {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun PickerOverlay(layer: PickerLayer) {
   layer.overlay?.let { overlay -> FastSheetHost { overlay() } }
 }

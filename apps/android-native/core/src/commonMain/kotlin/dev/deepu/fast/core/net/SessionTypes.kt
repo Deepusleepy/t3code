@@ -8,7 +8,7 @@ data class Liveness(
 )
 
 sealed interface SessionEnd {
-  data class Closed(val failure: Throwable?, val httpCode: Int?) : SessionEnd
+  class Closed(val failure: Throwable?, val httpCode: Int?) : SessionEnd
 }
 
 open class ConnectionLost(val end: SessionEnd) : RuntimeException("connection lost: $end")

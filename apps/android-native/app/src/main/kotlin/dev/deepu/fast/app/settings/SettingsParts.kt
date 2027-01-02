@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -80,6 +81,7 @@ fun LazyListScope.section(label: String) = item(key = "section:$label", contentT
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SettingsCard(
   modifier: Modifier = Modifier,
   header: String?,
@@ -90,6 +92,7 @@ internal fun SettingsCard(
 }
 
 @Composable
+@NonRestartableComposable
 fun Block(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
   val theme = Fast.theme
   Column(
@@ -100,6 +103,7 @@ fun Block(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
 }
 
 @Composable
+@NonRestartableComposable
 internal fun <T> ChoiceRows(
   choices: List<T>,
   selected: T,
@@ -124,6 +128,7 @@ internal fun <T> ChoiceRows(
 }
 
 @Composable
+@NonRestartableComposable
 fun ToneDot(tone: HostTone) {
   val colors = Fast.colors
   val color =
@@ -195,6 +200,7 @@ fun ConfirmButton(label: String, confirm: String, onConfirm: () -> Unit, modifie
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SwitchRow(
   label: String,
   checked: Boolean,

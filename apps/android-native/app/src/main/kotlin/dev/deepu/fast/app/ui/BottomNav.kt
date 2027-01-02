@@ -56,6 +56,7 @@ internal fun Modifier.floatingControl(stretch: Boolean = false) =
   .clip(CircleShape)
 
 @Composable
+@NonRestartableComposable
 private fun DockTab(
   tab: NavTab,
   active: Boolean,

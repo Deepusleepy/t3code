@@ -107,7 +107,7 @@ data class StoredLaunchLast(val environment: String?, val project: String?, val 
 data class StoredShare(val draft: String, val images: Set<Int>)
 
 /** Files a forgotten host left: the one at [name], or with [fetched] every download whose name starts with it. */
-internal data class ForgottenFiles(val name: String, val fetched: Boolean)
+internal class ForgottenFiles(val name: String, val fetched: Boolean)
 
 class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long>, private val unallocated: Long) {
   fun floor(env: EnvironmentId): Long = live[env] ?: unallocated

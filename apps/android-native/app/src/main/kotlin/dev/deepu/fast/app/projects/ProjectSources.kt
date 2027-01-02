@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.selected
@@ -102,6 +103,7 @@ private fun AzureMark() {
 }
 
 @Composable
+@NonRestartableComposable
 private fun SourceIcon(source: ProjectSource) {
   val muted = Fast.colors.foregroundMuted
   when (source) {

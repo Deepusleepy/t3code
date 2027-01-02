@@ -109,7 +109,7 @@ internal class ControlReader {
   }
 }
 
-internal data class PullAccount(val id: String, val viewer: String)
+internal class PullAccount(val id: String, val viewer: String)
 
 internal fun PullRequestCodec.account(ref: PullRequestRef, text: String) = decodePulls(text) {
   var account: String? = null

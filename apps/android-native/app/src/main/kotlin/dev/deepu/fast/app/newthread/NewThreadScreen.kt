@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
@@ -367,6 +368,7 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
 }
 
 @Composable
+@NonRestartableComposable
 private fun StartLine(model: NewThreadModel, enabled: Boolean, onPicker: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -384,6 +386,7 @@ private fun StartLine(model: NewThreadModel, enabled: Boolean, onPicker: () -> U
 }
 
 @Composable
+@NonRestartableComposable
 private fun TextButton(label: String, onClick: () -> Unit) {
   val theme = Fast.theme
   Txt(label, theme.type.footnoteBold, theme.colors.primaryText, Modifier.clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick).padding(vertical = theme.space.unit * 2), maxLines = 1)

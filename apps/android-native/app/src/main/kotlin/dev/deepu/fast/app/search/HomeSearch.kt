@@ -96,6 +96,7 @@ fun ActiveFilters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeO
 }
 
 @Composable
+@NonRestartableComposable
 private fun Pill(label: String, clear: () -> Unit) {
   Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).floatingControl()
     .fastClickable(FastPressFeedback.Outline, onClick = clear).semantics { contentDescription = "Remove $label filter" },

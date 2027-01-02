@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import dev.deepu.fast.app.theme.Fast
@@ -17,6 +18,7 @@ import dev.deepu.fast.app.settings.settingsCanvas
 import dev.deepu.fast.app.ui.EmptyState
 
 @Composable
+@NonRestartableComposable
 fun UnsupportedScreen(title: String, onBack: () -> Unit) {
   val theme = Fast.theme
   Column(Modifier.fillMaxSize().background(settingsCanvas)) {

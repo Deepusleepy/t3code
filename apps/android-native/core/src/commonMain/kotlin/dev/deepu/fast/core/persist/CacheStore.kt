@@ -96,7 +96,7 @@ sealed interface CacheEvent {
    * empty cache. Grants being retired in [retiring] already read as gone; their rows are removed
    * with the next write or at the next open.
    */
-  data class WriteFailed(val keys: Set<CacheKey>, val retiring: Set<EnvironmentId>, val failure: Throwable) : CacheEvent
+  class WriteFailed(val keys: Set<CacheKey>, val retiring: Set<EnvironmentId>, val failure: Throwable) : CacheEvent
 
   /** A stored blob from another format version or damaged. It reads as a miss; the next write replaces it. */
   data class Unreadable(val key: CacheKey, val failure: BlobFormatException) : CacheEvent
@@ -106,7 +106,7 @@ sealed interface CacheEvent {
    * could be marked. The threads read as gone for as long as this process lives; if it ends before
    * a later write commits them, the next open may show them again.
    */
-  data class DeletionUnrecorded(val keys: Set<CacheKey>, val failure: Throwable) : CacheEvent
+  class DeletionUnrecorded(val keys: Set<CacheKey>, val failure: Throwable) : CacheEvent
 
   /** The reader fell more than [CacheBudget.maxUnreadEvents] behind and the events after the ones it kept were dropped. The manifests hold the current state. */
   data object Lagged : CacheEvent

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
@@ -18,6 +19,7 @@ import dev.deepu.fast.app.R
 import dev.deepu.fast.app.theme.Fast
 
 @Composable
+@NonRestartableComposable
 internal fun TerceBrand(version: String? = null, modifier: Modifier = Modifier) {
   val name = stringResource(R.string.product_name)
   val matches = Fast.colors.isDark == isSystemInDarkTheme()
