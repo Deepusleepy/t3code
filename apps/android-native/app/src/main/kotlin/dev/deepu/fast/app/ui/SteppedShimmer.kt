@@ -46,15 +46,23 @@ private const val PAUSE_MS = 450L
 private const val SWEEP_STEPS = (SWEEP_MS / FRAME_MS).toInt()
 
 private object AnimatorScale {
+  private var owner: java.lang.ref.WeakReference<android.content.ContentResolver>? = null
   private var shared: StateFlow<Boolean>? = null
 
   fun current(view: View): Boolean =
     Settings.Global.getFloat(view.context.applicationContext.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
 
-  fun observe(view: View): StateFlow<Boolean> =
-    shared ?: motionEnabled(view.context.applicationContext.contentResolver)
+  fun observe(view: View): StateFlow<Boolean> {
+    val resolver = view.context.applicationContext.contentResolver
+    val existing = shared
+    if (existing != null && owner?.get() === resolver) return existing
+    return motionEnabled(resolver)
       .stateIn(CoroutineScope(Dispatchers.Main.immediate), SharingStarted.WhileSubscribed(), current(view))
-      .also { shared = it }
+      .also {
+        owner = java.lang.ref.WeakReference(resolver)
+        shared = it
+      }
+  }
 }
 
 internal fun observeMotionEnabled(view: View): StateFlow<Boolean> = AnimatorScale.observe(view)

@@ -618,7 +618,7 @@ private fun RootContent(
   var hasFocus by remember { mutableStateOf(false) }
   val input = LocalInputModeManager.current
   LaunchedEffect(stack.top.id) {
-    if (input.inputMode == InputMode.Keyboard && !terminalActive && !hasFocus && !sheetOpen() && !paletteOpen && !editingTabs) focus.requestFocus()
+    if (!terminalActive && !hasFocus && !sheetOpen() && !paletteOpen && !editingTabs) focus.requestFocus()
   }
   LaunchedEffect(stack.top.id, sheetOpen, paletteOpen, editingTabs, input) {
     if (!terminalActive && !paletteOpen && !editingTabs) {

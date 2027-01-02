@@ -277,7 +277,7 @@ fun Sheet(onClose: () -> Unit, content: @Composable (dismiss: () -> Unit) -> Uni
     Modifier.layout { measurable, constraints ->
       val maxHeight = (constraints.maxHeight * 0.78f).toInt()
       val clearance = maxOf(24.dp.roundToPx(), constraints.maxHeight - maxHeight)
-      val sheet = measurable.measure(constraints.offset(vertical = -clearance))
+      val sheet = measurable.measure(constraints.copy(maxHeight = (constraints.maxHeight - clearance).coerceAtLeast(0)))
       layout(sheet.width, sheet.height) { sheet.place(0, 0) }
     },
   ) {

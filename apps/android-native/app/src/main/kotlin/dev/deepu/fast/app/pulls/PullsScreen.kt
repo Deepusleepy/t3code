@@ -235,6 +235,7 @@ internal class PullsModel : ViewModel() {
   private var core: T3Core? = null
   private var transport: PullRequestDiffTransport? = null
   private var current: PullRequestsStore? = null
+  var flushDraft: (() -> Unit)? = null
 
   fun store(client: T3Core, diff: PullRequestDiffTransport?): PullRequestsStore {
     if (client !== core || diff !== transport) {
@@ -249,7 +250,10 @@ internal class PullsModel : ViewModel() {
     return checkNotNull(current)
   }
 
-  fun snapshot(directory: File) = current?.snapshot(directory) ?: restore
+  fun snapshot(directory: File): Bundle? {
+    flushDraft?.invoke()
+    return current?.snapshot(directory) ?: restore
+  }
 
   fun restoreOnce(saved: Bundle) {
     if (current == null) restore = saved

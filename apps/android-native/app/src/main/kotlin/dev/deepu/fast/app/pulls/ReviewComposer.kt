@@ -18,6 +18,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import dev.deepu.fast.app.projects.SheetButton
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.*
@@ -89,12 +92,20 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
   var body by rememberSaveable(view.ref.environment.value, view.ref.projectId.value, view.ref.key.canonical, view.draftTarget) {
     mutableStateOf(view.body)
   }
+  val pullsModel = LocalPullsModel.current ?: LocalView.current.findViewTreeViewModelStoreOwner()?.let {
+    remember(it) { ViewModelProvider(it)[PullsModel::class.java] }
+  }
   fun sync() {
     val current = store.state.value.selected ?: return
     if (current.draftTarget == view.draftTarget && current.body != body) store.edit(body)
   }
-  DisposableEffect(store, view.draftTarget) {
-    onDispose { sync() }
+  DisposableEffect(store, pullsModel, view.draftTarget) {
+    val flusher = { sync() }
+    pullsModel?.flushDraft = flusher
+    onDispose {
+      sync()
+      if (pullsModel?.flushDraft === flusher) pullsModel.flushDraft = null
+    }
   }
   val close = {
     sync()
@@ -126,12 +137,7 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
       }
       val optional = draft is PullWrite.Review && (draft.verdict == Verdict.Approve || draft.comments.isNotEmpty())
       Txt(if (optional) "Message (optional)" else "Message", Fast.type.footnoteMedium, Fast.colors.foreground)
-      PullTextField("Message", body, {
-        if (it.length <= 65536) {
-          body = it
-          store.edit(it)
-        }
-      }, !view.writing)
+      PullTextField("Message", body, { if (it.length <= 65536) body = it }, !view.writing)
       val allowed = remember(draft, view.detail, view.activity, view.access) { draft.allowed(view) }
       val refreshing = PullRequestSection.Detail in view.loading || PullRequestSection.Activity in view.loading
       if (view.target != view.draftTarget && !refreshing) {
