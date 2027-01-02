@@ -863,7 +863,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (attempt.isForgotten(env)) return PairResult.Failed(PairFailure.Unknown, "You forgot this host while it was pairing, so it was not saved. If the code no longer works, make a new one on the host.")
     val hosts = guarded { attempt.held.storage.user.registrations() } ?: return PairResult.Failed(PairFailure.Unknown, "Your saved hosts could not be read, so nothing was sent. Try again.")
     val saved = hosts.firstOrNull { it.owner.env == env } ?: return null
-    if (saved.routes.any { Origin.parse(it) == attempt.origin }) return null
+    if (saved.connectOnly || saved.routes.any { Origin.parse(it) == attempt.origin }) return null
     val name = saved.nickname ?: saved.label
     val known = saved.preferred
     val advice =
@@ -880,9 +880,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     var done = false
     try {
       held.drafts.flush(env)
+      held.edits.drain(env)
+      val tunnel = hosts.value.byEnv[env]?.routes?.tunnel
       val registration =
         held.storage.register(env, descriptor.label, attempt.origin.value, EnvironmentDescriptor.encodeJson(descriptor), platform.nowMs(), staged)
-      val host = install(registration, held.storage, held.feed)
+      val host = install(registration, held.storage, held.feed, tunnel = tunnel)
       held.drafts.open(env)
       answers.hostGone(env)
       swap(hosts.value.byEnv + (env to host))
@@ -956,11 +958,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val launcher = held.launcherOrNull()
     var leaving = emptyList<LaunchDraft.Leaving>()
     try {
+      if (disconnect) {
+        held.edits.drain(env)
+        held.drafts.flush(env, requireSaved = true)
+      }
       hosts.value.byEnv[env]?.engine?.close()
       leaving = launcher?.leaving(env).orEmpty()
       if (disconnect) {
         val owner = checkNotNull(hosts.value.byEnv[env]?.engine).owner
-        held.edits.drain(env)
         held.storage.suspendConnect(owner, leaving.map { it.stored })
       } else {
         held.storage.forgetHost(env, leaving.map { it.stored }) { ImageService.fetchedPrefix(it.owner.env, it.addedAtMs) }
@@ -969,7 +974,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       throw cancelled
     } catch (failure: Exception) {
       platform.onError(failure)
-      if (!disconnect) restore(env, held)
+      restore(env, held)
       if (env in hosts.value.byEnv) return ForgetResult.Failed
     }
     held.forgotten += env
