@@ -103,8 +103,6 @@ data class FastColors(
   val selectedRow = choice.compositeOver(card)
   val scrim = if (isDark) Color(0x7A000000) else Color.Black.copy(alpha = .28f)
   val chatCard = if (isDark) Color(0xFF1C1C1E) else Color.White
-  val pressedOverlay = FastPress.Row.overlay(isDark)
-  val codeBlockBg = mdCodeBg
   val inlineCodeBg = if (isDark) Color(0x14FFFFFF) else Color(0x0F000000)
   val blockquoteBg = primary.copy(alpha = if (isDark) 0.08f else 0.06f)
   val blockquoteBorder = primary.copy(alpha = if (isDark) 0.34f else 0.26f)
@@ -113,20 +111,14 @@ data class FastColors(
   val dockedIndicator = choice.copy(alpha = if (isDark) 0.14f else 0.09f).compositeOver(dockedBarBg)
   val dockedSelected = foreground
   val dockedUnselected = foregroundMuted
-  val navContainer = dockedBarBg
-  val navSelected = dockedIndicator
   val busyForeground = foreground.copy(alpha = BUSY_ROW_ALPHA)
   val busyForegroundMuted = foregroundMuted.copy(alpha = BUSY_ROW_ALPHA)
   val busyForegroundTertiary = foregroundTertiary.copy(alpha = BUSY_ROW_ALPHA)
   val busyIconMuted = iconMuted.copy(alpha = BUSY_ROW_ALPHA)
-  val busyProjectBg = groupedCard.copy(alpha = BUSY_ROW_ALPHA)
   val busyStatusSky = statusSky.copy(alpha = BUSY_ROW_ALPHA)
-  val slimProjectBg = groupedCard.copy(alpha = SLIM_ICON_ALPHA)
-  val slimProjectFg = foregroundMuted.copy(alpha = SLIM_ICON_ALPHA)
 }
 
 private const val BUSY_ROW_ALPHA = 0.55f
-private const val SLIM_ICON_ALPHA = 0.4f
 
 @Immutable
 class SyntaxColors(
@@ -197,6 +189,15 @@ class FastType(
     val titleCentered: TextStyle,
     val code: TextStyle,
     val headings: List<TextStyle>,
+    val rootTitle: TextStyle,
+    val threadTitle: TextStyle,
+    val threadStatus: TextStyle,
+    val appBarTitle: TextStyle,
+    val settingsTitle: TextStyle,
+    val labelCentered: TextStyle,
+    val fileRow: TextStyle,
+    val usageHero: TextStyle,
+    val usageHeroEmpty: TextStyle,
   )
 
   private val extras by lazy(LazyThreadSafetyMode.NONE) {
@@ -213,6 +214,15 @@ class FastType(
       titleCentered = title.copy(textAlign = TextAlign.Center),
       code = body.copy(fontFamily = mono, letterSpacing = 0.em, fontSize = body.fontSize * codeScale, lineHeight = body.lineHeight * codeScale),
       headings = headingSizes.map { size -> body.copy(fontSize = size, lineHeight = (size.value * headingLineHeightScale).sp, fontWeight = bold) },
+      rootTitle = title.copy(letterSpacing = (-0.035f).em),
+      threadTitle = body.copy(lineHeight = body.fontSize * 1.25f, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.023f).em),
+      threadStatus = body.copy(fontSize = body.fontSize * (12.5f / 16f), lineHeight = body.fontSize * (15f / 16f), letterSpacing = (-0.023f).em),
+      appBarTitle = secondaryHeader.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.025f).em),
+      settingsTitle = secondaryHeader.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
+      labelCentered = label.copy(textAlign = TextAlign.Center),
+      fileRow = body.copy(fontSize = 15.sp),
+      usageHero = title.copy(fontSize = 40.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold),
+      usageHeroEmpty = title.copy(fontSize = 22.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold),
     )
   }
 
@@ -236,6 +246,15 @@ class FastType(
   val titleCentered: TextStyle get() = extras.titleCentered
   val code: TextStyle get() = extras.code
   val headings: List<TextStyle> get() = extras.headings
+  val rootTitle: TextStyle get() = extras.rootTitle
+  val threadTitle: TextStyle get() = extras.threadTitle
+  val threadStatus: TextStyle get() = extras.threadStatus
+  val appBarTitle: TextStyle get() = extras.appBarTitle
+  val settingsTitle: TextStyle get() = extras.settingsTitle
+  val labelCentered: TextStyle get() = extras.labelCentered
+  val fileRow: TextStyle get() = extras.fileRow
+  val usageHero: TextStyle get() = extras.usageHero
+  val usageHeroEmpty: TextStyle get() = extras.usageHeroEmpty
 }
 
 private const val TABULAR = "tnum"
@@ -464,6 +483,7 @@ class FastTheme(
     val composerTextStyle: TextStyle,
     val cursorBrush: SolidColor,
     val assistantMd: MdPalette,
+    val userBubbleMd: MdPalette,
   )
 
   private val extras by lazy(LazyThreadSafetyMode.NONE) {
@@ -472,6 +492,11 @@ class FastTheme(
       composerTextStyle = type.body.copy(color = colors.foreground),
       cursorBrush = SolidColor(colors.primary),
       assistantMd = colors.assistantMarkdown(type),
+      userBubbleMd = colors.copy(
+        mdBody = colors.userBubbleForeground,
+        mdStrong = colors.userBubbleForeground,
+        mdCodeBg = colors.mdUserFenceBg,
+      ).assistantMarkdown(type),
     )
   }
 
@@ -481,6 +506,24 @@ class FastTheme(
   val composerTextStyle: TextStyle get() = extras.composerTextStyle
   val cursorBrush: SolidColor get() = extras.cursorBrush
   val assistantMd: MdPalette get() = extras.assistantMd
+  val userBubbleMd: MdPalette get() = extras.userBubbleMd
+
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is FastTheme) return false
+    return colors == other.colors && type === other.type && space === other.space &&
+      radius === other.radius && size === other.size && motion === other.motion
+  }
+
+  override fun hashCode(): Int {
+    var result = colors.hashCode()
+    result = 31 * result + System.identityHashCode(type)
+    result = 31 * result + System.identityHashCode(space)
+    result = 31 * result + System.identityHashCode(radius)
+    result = 31 * result + System.identityHashCode(size)
+    result = 31 * result + System.identityHashCode(motion)
+    return result
+  }
 }
 
 private fun makeColors(dark: Boolean): FastColors {
@@ -793,7 +836,7 @@ fun FastThemeProvider(
   }
   val base = if (night) DarkTheme else LightTheme
   val context = LocalContext.current
-  val config = LocalConfiguration.current
+  val config = if (palette == ThemePalette.MaterialYou) LocalConfiguration.current else Unit
   val theme = remember(base, palette, font, baseFontSp, context, config) {
     if (palette == ThemePalette.Default && font == FontChoice.DMSans && baseFontSp == 16) base
     else FastTheme(

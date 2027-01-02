@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -69,7 +70,7 @@ fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null, mo
     store.open()
     onStopOrDispose { store.exit() }
   }
-  val pages by store.state.collectAsState()
+  val pages by store.state.collectAsStateWithLifecycle()
   var editor by remember(store) { mutableStateOf<Editor?>(null) }
   var deleting by remember(store) { mutableStateOf<Editor?>(null) }
   var checking by remember(store) { mutableStateOf<RunReview?>(null) }

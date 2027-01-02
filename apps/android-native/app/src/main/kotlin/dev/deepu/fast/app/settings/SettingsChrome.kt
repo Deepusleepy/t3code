@@ -38,11 +38,13 @@ internal val settingsCanvas @Composable get() = if (LocalFastPalette.current == 
 @Composable
 internal fun SettingsChrome(root: Boolean = false, overlay: Boolean = false, content: @Composable BoxScope.() -> Unit): Dp {
   val height = if (root) FastGeometry.rootHeader else FastGeometry.threadHeader
+  val minHeight = if (root) maxOf(height, 60.dp) else height
   val density = LocalDensity.current
-  val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  var measured by remember(height, density, top) { mutableStateOf(top + height) }
-  return PageBar(measured, overlay) {
-    Box(Modifier.onSizeChanged { measured = with(density) { it.height.toDp() } }
+  val topPx = WindowInsets.statusBars.getTop(density)
+  val initialPx = topPx + with(density) { minHeight.roundToPx() }
+  var measuredPx by remember(minHeight, density, topPx) { mutableIntStateOf(initialPx) }
+  return PageBar(with(density) { measuredPx.toDp() }, overlay) {
+    Box(Modifier.onSizeChanged { if (it.height != measuredPx) measuredPx = it.height }
       .statusBarsPadding().fillMaxWidth().heightIn(min = height)
       .padding(horizontal = 14.dp), contentAlignment = Alignment.Center, content = content)
   }
@@ -57,15 +59,16 @@ internal fun SettingsHeader(
       GlassAction(Glyphs.ChevronLeft, "Back", onBack)
     }
     Column(Modifier.padding(horizontal = 52.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-      Txt(title, Fast.type.secondaryHeader.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center), Fast.colors.foreground,
+      Txt(title, Fast.type.settingsTitle, Fast.colors.foreground,
         Modifier.semantics { heading() }, maxLines = 2)
-      if (subtitle != null) Txt(subtitle, Fast.type.label.copy(textAlign = TextAlign.Center), Fast.colors.foregroundMuted, maxLines = 2)
+      if (subtitle != null) Txt(subtitle, Fast.type.labelCentered, Fast.colors.foregroundMuted, maxLines = 2)
     }
     if (action != null) Box(Modifier.align(Alignment.CenterEnd)) { action() }
   }
 }
 
 @Composable
+@NonRestartableComposable
 internal fun GlassAction(glyph: Glyph, label: String, click: () -> Unit, enabled: Boolean = true) {
   Box(Modifier.size(48.dp).clip(CircleShape).semantics { contentDescription = label }
     .fastClickable(FastPressFeedback.Circle, enabled, click).padding(2.dp)
@@ -75,6 +78,7 @@ internal fun GlassAction(glyph: Glyph, label: String, click: () -> Unit, enabled
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SettingDivider(inset: Dp = 14.dp) {
   val color = Fast.colors.separator
   Spacer(Modifier.fillMaxWidth().padding(start = inset).drawBehind {

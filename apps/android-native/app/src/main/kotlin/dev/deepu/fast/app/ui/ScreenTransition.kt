@@ -33,27 +33,6 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 
 private val pagePush = chromeTween<Float>(220)
 
-@Composable
-fun ScreenTransition(
-  screenKey: Any,
-  popping: Boolean,
-  modifier: Modifier = Modifier,
-  animate: Boolean = true,
-  content: @Composable () -> Unit,
-) {
-  val layoutDirection = LocalLayoutDirection.current
-  val offset = remember(screenKey) { Animatable(if (!animate) 0f else if (popping) -FastMotion.PARALLAX else 1f) }
-  LaunchedEffect(offset) {
-    if (offset.value != 0f) {
-      if (!popping) withFrameNanos { }
-      offset.animateTo(0f, pagePush)
-    }
-  }
-  Box(modifier.graphicsLayer {
-    translationX = size.width * offset.value * if (layoutDirection == LayoutDirection.Rtl) -1 else 1
-  }) { content() }
-}
-
 private class PageOwner : LifecycleOwner {
   override val lifecycle = LifecycleRegistry(this)
 }
@@ -225,10 +204,7 @@ internal fun TabTransition(tab: RootTab, order: List<String>, content: @Composab
   val reduced = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
   var recent by remember { mutableStateOf(emptyList<RootTab>()) }
   val retained = remember(tab, recent) {
-    when (tab) {
-      RootTab.Chats, RootTab.Pulls, RootTab.Usage, RootTab.Settings -> (recent - tab).takeLast(2) + tab
-      else -> recent
-    }
+    (recent - tab).takeLast(4) + tab
   }
   var previous by remember { mutableStateOf(tab) }
   var outgoing by remember { mutableStateOf<RootTab?>(null) }

@@ -32,7 +32,6 @@ class Glyph(private val pathData: String, val filled: Boolean = false) {
 }
 
 object Glyphs {
-  val ArrowLeft = Glyph("M5 12h14 M5 12l6 6 M5 12l6 -6")
   val ArrowBackUp = Glyph("M9 14l-4 -4l4 -4 M5 10h11a4 4 0 1 1 0 8h-1")
   val ArrowUp = Glyph("M12 5l0 14 M18 11l-6 -6 M6 11l6 -6")
   val ChevronDown = Glyph("M6 9l6 6l6 -6")

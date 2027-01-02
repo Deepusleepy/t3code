@@ -62,8 +62,8 @@ fun ArchivedScreen(core: T3Core, onBack: () -> Unit) {
           LazyColumn(Modifier.fillMaxSize()) {
             for ((index, model) in models.withIndex()) {
               val host = environments.getOrNull(index) ?: continue
-              item(key = "host:${host.id.value}") { DividerHeader(hostLine(host, model, environments.size)) }
-              items(model.rows.size, key = { "row:${host.id.value}/${model.rows[it].ref.threadId.value}" }) { at ->
+              item(key = "host:${host.id.value}", contentType = "host") { DividerHeader(hostLine(host, model, environments.size)) }
+              items(model.rows.size, key = { "row:${host.id.value}/${model.rows[it].ref.threadId.value}" }, contentType = { "row" }) { at ->
                 val row = model.rows[at]
                 ArchivedRow(row) { menu = row }
               }

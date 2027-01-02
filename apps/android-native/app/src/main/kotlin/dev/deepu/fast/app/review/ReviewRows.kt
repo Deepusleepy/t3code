@@ -76,7 +76,7 @@ internal fun PullRow(entry: PullRequestEntry, checks: ChecksState?, stale: Boole
       Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         Txt(entry.title, Fast.type.chatRow, colors.foreground, Modifier.weight(1f), maxLines = 2)
         if (status != null) Icon(status.first, status.second, 15.dp, Modifier.padding(top = 3.dp).semantics { contentDescription = status.third })
-        if (entry.updatedAt.isPresent) Txt(pullAge(entry.updatedAt.epochMs), Fast.type.labelTnum, colors.foregroundMuted)
+        if (entry.updatedAt.isPresent) PullAgeText(entry.updatedAt.epochMs)
       }
       Row(Modifier.heightIn(min = 22.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
         Row(Modifier.weight(1f), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
@@ -91,6 +91,11 @@ internal fun PullRow(entry: PullRequestEntry, checks: ChecksState?, stale: Boole
       if (stale) Txt("Out of date", Fast.type.caption, colors.warningForeground)
     }
   }
+}
+
+@Composable
+private fun PullAgeText(epochMs: Long) {
+  Txt(pullAge(epochMs), Fast.type.labelTnum, Fast.colors.foregroundMuted)
 }
 
 @Composable
@@ -129,6 +134,7 @@ internal fun IssueRowContent(entry: IssueEntry, stale: Boolean, enabled: Boolean
 }
 
 @Composable
+@NonRestartableComposable
 internal fun WorkflowRow(kind: String, status: String, title: String, description: String?, time: String?, subject: String?, pull: Boolean = kind.contains("pull request", true) || subject?.contains("/pull/") == true, open: () -> Unit) {
   val colors = Fast.colors
   Column(Modifier.fillMaxWidth().heightIn(min = 127.dp).fastClickable(Press.Row, onClick = open).padding(14.dp), Arrangement.spacedBy(6.dp)) {

@@ -16,11 +16,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,7 +44,6 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.theme.assistantMarkdown
 import dev.deepu.fast.app.thread.Reading
 import dev.deepu.fast.app.thread.TranscriptActions
 import dev.deepu.fast.core.ThreadRef
@@ -52,6 +52,7 @@ import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.peers.peerLinksStore
 import dev.deepu.fast.core.evidence.TextLines
 import dev.deepu.fast.core.markdown.InlineParser
+import dev.deepu.fast.core.markdown.MdBlock
 import dev.deepu.fast.core.markdown.MdCode
 import dev.deepu.fast.core.markdown.MdTable
 import dev.deepu.fast.core.markdown.MarkdownParser
@@ -163,8 +164,7 @@ fun UserBubble(
             if (blocks == null) {
               BasicText(row.text, style = type.body, color = { colors.userBubbleForeground })
             } else {
-              val palette = remember(colors, type) { colors.copy(mdCodeBg = colors.mdUserFenceBg).assistantMarkdown(type) }
-              MarkdownBlocks(blocks, palette)
+              MarkdownBlocks(blocks, theme.userBubbleMd)
             }
           }
         }
@@ -217,7 +217,7 @@ private fun RowScope.PendingLine(pending: Delivery.Pending, text: String, onRetr
   if (operation.canDiscard) Txt(Words.forget(operation), type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
 }
 
-private fun TextChunks.hasUnfinishedTableRow(): Boolean {
+internal fun TextChunks.hasUnfinishedTableRow(): Boolean {
   for (part in chunks.size downTo 0) {
     val text = if (part == chunks.size) tail else chunks[part]
     for (index in text.indices.reversed()) {
@@ -241,6 +241,30 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: Transcri
     if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, unfinishedLine = row.streaming && row.text.hasUnfinishedTableRow())
     else Txt(remember(row) { row.text.toString() }, theme.type.body, theme.colors.foreground)
     if (finished) ReplyActions(row, actions)
+  }
+}
+
+@Composable
+internal fun AssistantBlockPiece(
+  block: MdBlock,
+  piece: ReplyPiece,
+  part: MdBlock,
+  first: Boolean,
+  last: Boolean,
+  cut: CutBlock?,
+  unfinishedLine: Boolean,
+) {
+  val theme = Fast.theme
+  val split = piece.takeUnless { it.kind == PieceKind.Block }
+  Column(
+    Modifier
+      .fillMaxWidth()
+      .padding(
+        top = if (first) 0.dp else if (piece.part == 0) theme.space.blockGap else if (piece.kind == PieceKind.List) theme.space.unit else 0.dp,
+        bottom = if (!last) 0.dp else 8.dp,
+      )
+  ) {
+    MarkdownPiece(block, theme.assistantMd, cut, unfinishedLine, split, part)
   }
 }
 
@@ -284,6 +308,7 @@ private fun ReplyActions(row: AssistantMessageRow, actions: TranscriptActions) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun SmallIcon(glyph: Glyph, label: String, onClick: () -> Unit) {
   val theme = Fast.theme
   IconButton(glyph, label, onClick, Modifier.height(theme.size.codeHeaderHeight), theme.colors.iconMuted, iconSize = if (glyph == Glyphs.Copy) 20.dp else theme.size.iconSmall)
@@ -491,14 +516,17 @@ fun Subagent(row: SubagentRow, open: Modifier?) {
     Icon(Glyphs.Robot, colors.iconMuted, theme.size.iconSmall)
     Txt(remember(row.title) { Words.say(row.title) }, type.footnoteMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
     val start = row.startedAtEpochMs
-    if (start != null) {
-      val end = row.endedAtEpochMs ?: LocalTicker.current.now.value
-      Txt(Format.elapsed(start, end), type.label, colors.foregroundMuted, maxLines = 1)
-    }
+    if (start != null) SubagentElapsed(start, row.endedAtEpochMs)
     Txt(label, type.label, colors.foregroundMuted, maxLines = 1)
     Dot(dot, theme.space.unit * 2)
     if (open != null) Icon(Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
   }
+}
+
+@Composable
+private fun SubagentElapsed(start: Long, endedAt: Long?) {
+  val end = endedAt ?: LocalTicker.current.now.value
+  Txt(Format.elapsed(start, end), Fast.type.label, Fast.colors.foregroundMuted, maxLines = 1)
 }
 
 private fun PlanRow.fileText(): String = text.toString().trimEnd() + "\n"
@@ -534,6 +562,7 @@ fun PlanCard(row: PlanRow, actions: TranscriptActions) {
 }
 
 @Composable
+@NonRestartableComposable
 fun ErrorLine(row: ErrorRow) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -578,7 +607,7 @@ fun Notice(row: NoticeRow) {
   val environment = LocalImageHost.current ?: return
   val app = LocalContext.current.applicationContext as? FastApp ?: return
   val ref = ThreadRef(environment, thread)
-  val active = app.activeThread.collectAsState().value
+  val active = app.activeThread.collectAsStateWithLifecycle().value
   if (active != null && active != ref) return
   key(ref, row.itemId) {
     if (signIn != null && !signIn.providerThreadId.isNullOrBlank()) {
@@ -618,6 +647,7 @@ fun ContextDivider(row: DividerRow) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun Rule(color: Color, modifier: Modifier) {
   Box(modifier.height(Fast.size.hairline).background(color))
 }

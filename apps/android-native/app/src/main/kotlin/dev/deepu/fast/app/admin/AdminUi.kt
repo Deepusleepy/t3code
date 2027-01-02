@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.app.settings.SettingsHeader
@@ -33,7 +34,7 @@ internal fun adminRows(store: AdminStore, page: AdminPage): List<AdminRow> {
     val token = store.open(page)
     onDispose { store.exit(token) }
   }
-  return store.state.collectAsState().value
+  return store.state.collectAsStateWithLifecycle().value
 }
 
 @Composable

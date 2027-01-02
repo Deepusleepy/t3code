@@ -47,7 +47,7 @@ internal fun WorkspaceSheet(store: GitStore, visible: Boolean, dismiss: () -> Un
   val context = visibleTools(core, ref)
   val workspace = context.tools?.workspace(ref.threadId)
   val thread = context.row
-  val state by store.state.collectAsState()
+  val state by store.state.collectAsStateWithLifecycle()
   val identity = context.tools?.identity
   val live = remember(core, ref, identity) {
     identity?.let { core.conversation(ref, it) }

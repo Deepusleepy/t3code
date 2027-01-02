@@ -24,10 +24,6 @@ fun HostFacts.providersIn(project: ProjectId?): List<ProviderFacts> {
 private fun ProviderFacts.overridden(switches: Map<String, Boolean>?) =
   switches?.get(instanceId)?.let { copy(enabled = it) } ?: this
 
-fun HostFacts.providerIn(project: ProjectId?, pick: ModelPick?): ProviderFacts? {
-  return providers.provider(pick)?.overridden(projectDefaults[project]?.providers)
-}
-
 internal fun HostFacts.defaultsIn(project: Project): ProjectDefaults? {
   val overrides = projectDefaults[project.id]
   if (projectSettingsFolded) return overrides

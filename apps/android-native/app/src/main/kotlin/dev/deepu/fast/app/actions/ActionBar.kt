@@ -12,9 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -40,7 +40,7 @@ import kotlinx.coroutines.delay
 /** One line about the newest thing done to a thread, with its Undo, or about what did not go through. [only] narrows it to one thread. */
 @Composable
 fun ActionBar(core: T3Core, modifier: Modifier = Modifier, only: ThreadRef? = null, onArchived: (() -> Unit)? = null) {
-  val model by core.actions.collectAsState()
+  val model by core.actions.collectAsStateWithLifecycle()
   val done = model.done?.takeIf { only == null || it.ref == only }
   if (done != null) {
     val context = LocalContext.current

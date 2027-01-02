@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.nav
 
+import androidx.compose.runtime.Immutable
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
@@ -8,6 +9,7 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.changes.ChangeScope
 import dev.deepu.fast.core.files.Workspace
 
+@Immutable
 sealed interface ThreadAnchor {
   data class Message(val id: MessageId) : ThreadAnchor
   data class Item(val id: ItemId) : ThreadAnchor

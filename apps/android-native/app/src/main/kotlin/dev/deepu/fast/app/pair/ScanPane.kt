@@ -41,7 +41,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.ButtonTone
@@ -54,7 +56,10 @@ import kotlinx.coroutines.withContext
 
 private const val START_WITHIN_MS = 5_000L
 
-fun canScan(context: Context): Boolean = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+@Volatile private var cachedCanScan: Boolean? = null
+@Volatile private var cachedQrCamera: QrCamera? = null
+
+fun canScan(context: Context): Boolean = cachedCanScan ?: context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY).also { cachedCanScan = it }
 
 /** Looks for a pairing QR code. [onText] gives why a code it read is no pairing code, or null once one is taken. */
 @Composable
@@ -62,10 +67,21 @@ fun ScanPane(onText: (String) -> String?, onType: () -> Unit, onClose: () -> Uni
   val theme = Fast.theme
   val context = LocalContext.current
   val activity = LocalActivity.current
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
   var allowed by remember { mutableStateOf(cameraAllowed(context)) }
-  var resumed by remember { mutableStateOf(false) }
+  var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
   var asked by rememberSaveable { mutableStateOf(false) }
   var onlySettingsCanAllow by rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(context) {
+    if (cachedCanScan == null || cachedQrCamera == null) {
+      withContext(Dispatchers.IO) {
+        val supported = cachedCanScan ?: context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY).also { cachedCanScan = it }
+        if (supported && cachedQrCamera == null) {
+          cachedQrCamera = try { QrCamera.find(context.applicationContext) } catch (_: Exception) { null }
+        }
+      }
+    }
+  }
   val permission =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       allowed = granted
@@ -122,21 +138,22 @@ private fun Scanner(onText: (String) -> String?, onType: () -> Unit) {
   val theme = Fast.theme
   val context = LocalContext.current
   val currentOnText by rememberUpdatedState(onText)
-  var camera by remember { mutableStateOf<QrCamera?>(null) }
+  var camera by remember { mutableStateOf(cachedQrCamera) }
   var failed by remember { mutableStateOf(false) }
   var tries by remember { mutableIntStateOf(0) }
   var refusal by remember { mutableStateOf<String?>(null) }
   LaunchedEffect(tries) {
     failed = false
+    if (tries == 0 && camera != null) return@LaunchedEffect
     camera = null
     camera =
       try {
-        withContext(Dispatchers.IO) { QrCamera.find(context) }
+        withContext(Dispatchers.IO) { QrCamera.find(context.applicationContext) }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {
         null
-      }
+      }.also { if (it != null) cachedQrCamera = it }
     failed = camera == null
   }
   if (failed) {
