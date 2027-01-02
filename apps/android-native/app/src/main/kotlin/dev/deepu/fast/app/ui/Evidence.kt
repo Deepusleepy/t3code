@@ -157,6 +157,7 @@ internal object EvidenceWords {
       EvidenceKind.Command, EvidenceKind.Tool -> "output"
       EvidenceKind.FileChange -> "changes"
       EvidenceKind.FileSearch, EvidenceKind.WebSearch -> "results"
+      EvidenceKind.Reasoning -> "reasoning"
     }
 
   fun cut(section: BodySection): String? =

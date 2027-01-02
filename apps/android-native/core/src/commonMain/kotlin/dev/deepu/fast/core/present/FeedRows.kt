@@ -218,7 +218,7 @@ internal fun FeedRow.withKey(key: String): FeedRow =
   when (this) {
     is AssistantMessageRow -> withKey(key)
     is UserMessageRow -> withKey(key)
-    is ReasoningRow -> ReasoningRow(key, foldKey, itemId, text, preview, streaming, summary)
+    is ReasoningRow -> ReasoningRow(key, foldKey, itemId, text, preview, streaming, summary, evidence)
     is RunFoldRow -> RunFoldRow(key, foldKey, runId, kind, startedAtEpochMs, endedAtEpochMs, hiddenRowCount, agentCount, open)
     is WorkGroupRow -> WorkGroupRow(key, foldKey, summary, live, failed, entries)
     is SubagentRow -> SubagentRow(key, foldKey, itemId, title, providerInstanceId, status, startedAtEpochMs, endedAtEpochMs, childThreadId)
@@ -254,6 +254,7 @@ class ReasoningRow(
   val preview: String,
   val streaming: Boolean,
   val summary: FeedLabel,
+  val evidence: EvidenceRef? = null,
 ) : FeedRow {
   companion object {
     const val PREVIEW_CHARS = 600
@@ -319,7 +320,7 @@ data class EvidenceRef(
   }
 }
 
-enum class EvidenceKind { Command, FileChange, FileSearch, WebSearch, Tool }
+enum class EvidenceKind { Command, FileChange, FileSearch, WebSearch, Tool, Reasoning }
 
 enum class WorkKind { Command, Edit, Read, Search, Web, Agent, Tool, Warning, Alert, Message, Reasoning }
 

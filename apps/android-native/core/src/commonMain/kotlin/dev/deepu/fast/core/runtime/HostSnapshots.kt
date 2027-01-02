@@ -32,17 +32,37 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal class HostSnapshots(val owner: Owner, val session: SessionPort) {
-  val admin = MutableStateFlow(emptyMap<AdminPage, AdminRow>())
-  val projects = MutableStateFlow<AdminHost?>(null)
-  val issues = MutableStateFlow<IssueSource?>(null)
-  val pulls = MutableStateFlow<PullRequestSource?>(null)
-  val schedules = MutableStateFlow<HostPage<TaskList>?>(null)
-  @Volatile var issuesAt: TimeMark? = null
-  @Volatile var pullsAt: TimeMark? = null
+internal class HostSnapshots(val owner: Owner, val session: SessionPort, prior: HostSnapshots? = null) {
+  val admin: MutableStateFlow<Map<AdminPage, AdminRow>> = MutableStateFlow(prior?.admin?.value ?: emptyMap())
+  val projects: MutableStateFlow<AdminHost?> = MutableStateFlow(prior?.projects?.value)
+  val issues: MutableStateFlow<IssueSource?> = MutableStateFlow(prior?.issues?.value)
+  val pulls: MutableStateFlow<PullRequestSource?> = MutableStateFlow(prior?.pulls?.value)
+  val schedules: MutableStateFlow<HostPage<TaskList>?> = MutableStateFlow(prior?.schedules?.value)
+  @Volatile var issuesAt: TimeMark? = prior?.issuesAt
+  @Volatile var pullsAt: TimeMark? = prior?.pullsAt
 }
 
 fun T3Core.warmHostSnapshots() = (runtime as Registry).warmSnapshots()
+
+internal fun Registry.hydrateCachedPulls(snapshot: HostSnapshots, scope: CoroutineScope, permits: Semaphore) {
+  val owner = snapshot.owner
+  val env = owner.env
+  scope.launch {
+    permits.withPermit {
+      if (snapshots(owner) !== snapshot || snapshot.pulls.value != null) return@withPermit
+      try {
+        val client = LivePulls(this@hydrateCachedPulls)
+        val cache = client.cache(owner)
+        val saved = cache?.snapshot(owner, SnapshotKind.OpenPulls) ?: return@withPermit
+        val page = runCatching { PullRequestCodec.list(env, saved.shared().decodeToString()) }.getOrNull() ?: return@withPermit
+        snapshot.pulls.compareAndSet(null, PullRequestSource(env, page, true, client.projects(owner), stale = true))
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+      }
+    }
+  }
+}
 
 internal fun Registry.warm(snapshot: HostSnapshots, scope: CoroutineScope, permits: Semaphore) {
   val owner = snapshot.owner

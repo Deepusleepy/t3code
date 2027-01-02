@@ -32,6 +32,7 @@ class ImagePrep(
   private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
   private val longEdge: Int = LONG_EDGE,
   private val resize: () -> Boolean = { true },
+  private val conserveData: () -> Boolean = { false },
 ) {
   sealed interface Result {
     class Ready(val image: PreparedImage) : Result
@@ -74,7 +75,10 @@ class ImagePrep(
     }
 
   private fun still(uri: Uri, out: File, thumb: File): PreparedImage? {
-    val edge = if (resize()) longEdge else Int.MAX_VALUE
+    val lowData = conserveData()
+    val shouldResize = resize()
+    val edge = if (lowData) minOf(longEdge, LOW_DATA_LONG_EDGE) else if (shouldResize) longEdge else Int.MAX_VALUE
+    val quality = if (lowData) LOW_DATA_QUALITY else QUALITY
     val bitmap = decode(ImageDecoder.createSource(resolver, uri), edge) { size ->
       if (edge == Int.MAX_VALUE && size.width.toLong() * size.height > Runtime.getRuntime().maxMemory() / 8) {
         throw IOException("Image exceeds available memory")
@@ -82,11 +86,17 @@ class ImagePrep(
     }
     try {
       val alpha = bitmap.hasAlpha()
-      var format = if (alpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-      write(bitmap, format, out)
-      if (out.length() > ImageRules.MAX_BYTES && alpha) {
+      var format =
+        when {
+          lowData -> Bitmap.CompressFormat.WEBP_LOSSY
+          alpha -> Bitmap.CompressFormat.PNG
+          shouldResize -> Bitmap.CompressFormat.WEBP_LOSSY
+          else -> Bitmap.CompressFormat.JPEG
+        }
+      write(bitmap, format, out, quality)
+      if (out.length() > ImageRules.MAX_BYTES && format != Bitmap.CompressFormat.WEBP_LOSSY) {
         format = Bitmap.CompressFormat.WEBP_LOSSY
-        write(bitmap, format, out)
+        write(bitmap, format, out, quality)
       }
       if (out.length() !in 1..ImageRules.MAX_BYTES) return null
       writeThumb(bitmap, thumb)
@@ -148,8 +158,10 @@ class ImagePrep(
 
   companion object {
     const val LONG_EDGE = 2000
+    const val LOW_DATA_LONG_EDGE = 1280
     const val THUMB_EDGE = 320
     private const val QUALITY = 88
+    private const val LOW_DATA_QUALITY = 78
     private const val THUMB_QUALITY = 80
     private const val BUFFER = 64 * 1024
     private const val NAME = "image"

@@ -147,6 +147,11 @@ class Pictures internal constructor(
     return core.imageFile(environment, ref)
   }
 
+  suspend fun cachedFile(environment: EnvironmentId, ref: ImageRef): ImageFile? {
+    firstFrame?.await()
+    return core.cachedImageFile(environment, ref)
+  }
+
   /** The file [file] gave for [ref] could not be decoded, so the next ask fetches it again. */
   suspend fun unreadable(environment: EnvironmentId, ref: ImageRef) = core.imageUnreadable(environment, ref)
 

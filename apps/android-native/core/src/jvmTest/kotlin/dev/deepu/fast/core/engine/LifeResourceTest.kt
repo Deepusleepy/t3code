@@ -185,10 +185,12 @@ class LifeResourceTest {
   }
 
   @Test
-  fun previewBodiesAreNotAskedForBecauseNothingFetchesTheRest() {
+  fun compactItemBodiesShipsWhileDeferredWorkAndTurnsStayUnshipped() {
     val shipped = OptInSet.shipped(OptInStream.Thread)
-    assertFalse(OptIn.CompactItemBodies in shipped)
-    assertFalse(SubscribeWire.historyPath(T1, "c", shipped).contains("compactItemBodies"))
+    assertTrue(OptIn.CompactItemBodies in shipped)
+    assertTrue(SubscribeWire.historyPath(T1, "c", shipped).contains("compactItemBodies=1"))
+    assertFalse(OptIn.DeferredWork in shipped)
+    assertFalse(OptIn.DeferredTurns in shipped)
   }
 
   @Test

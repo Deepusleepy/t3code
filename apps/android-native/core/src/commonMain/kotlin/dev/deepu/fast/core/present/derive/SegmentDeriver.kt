@@ -813,7 +813,7 @@ internal class SegmentDeriver(
     val latest = latestActive ?: activities.last()
     val single = activities.singleOrNull()
     val failed = activities.lastOrNull { it.toolLike }?.displayFailure == true
-    if (activities.all { it.isReasoning }) {
+    if (activities.all { it.isReasoning } && (single != null || activities.none { it.evidence != null })) {
       val thought =
         if (live) activities.lastOrNull { !it.thoughtHead.isNullOrBlank() }?.thoughtHead?.let { FeedLabels.compact(FeedLabels.liveThoughtLine(it)) }.orEmpty() else ""
       val summary =
@@ -826,7 +826,7 @@ internal class SegmentDeriver(
       val text =
         if (single != null) (single.item as TurnItem.Reasoning).text
         else TextChunks.of(activities.mapNotNull { it.detail?.takeIf(String::isNotBlank) }.joinToString("\n\n"))
-      emit(rows.reasoning(key, latest.itemId, text, live && latest.lifecycle == Lifecycle.InProgress, summary), foldKey)
+      emit(rows.reasoning(key, latest.itemId, text, live && latest.lifecycle == Lifecycle.InProgress, summary, single?.evidence), foldKey)
       return
     }
     val summary =

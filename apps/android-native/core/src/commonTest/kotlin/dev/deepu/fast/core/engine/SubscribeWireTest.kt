@@ -74,4 +74,14 @@ class SubscribeWireTest {
     assertEquals("{}", SubscribeWire.shell(Seq.None, OptInSet.None, log))
     assertEquals("/api/orchestration/shell", SubscribeWire.shellPath(Seq.None, log))
   }
+
+  @Test
+  fun shellResumeCarriesKnownProjectIdentitiesOnlyWithSequence() {
+    val identities = "proj-ident-v1"
+    assertEquals(
+      JsonPrimitive(identities),
+      parsed(SubscribeWire.shell(Seq(5), OptInSet.None, "log", knownProjectIdentities = identities))["knownProjectIdentities"],
+    )
+    assertEquals("{}", SubscribeWire.shell(Seq.None, OptInSet.None, "log", knownProjectIdentities = identities))
+  }
 }

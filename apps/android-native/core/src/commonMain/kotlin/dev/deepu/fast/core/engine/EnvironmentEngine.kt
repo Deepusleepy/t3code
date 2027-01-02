@@ -354,7 +354,14 @@ private constructor(
   private val mirror = CacheMirror(config.owner)
   private val forbidden = AtomicReference<Set<ThreadId>>(emptySet())
   private val positions = ListPositions()
-  private val stale = StaleWatch(positions, config.elapsedMs)
+  private val stale =
+    StaleWatch(
+      positions = positions,
+      elapsedMs = config.elapsedMs,
+      observedRttMs = { wire.observedRttMs },
+      isSessionLoading = { session?.isLoading == true },
+      sessionHeardAtMs = { session?.heardAtMs ?: 0L },
+    )
   private val ahead = config.ahead?.let { ReadAhead(it, positions, AheadPort()) }
   private val tapped = AtomicReference<ThreadId?>(null)
   private var awaited: Set<ThreadId> = emptySet()

@@ -18,6 +18,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -28,6 +29,7 @@ import org.json.JSONObject
 import androidx.core.view.WindowCompat
 import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.app.nav.DeepLinkParser
+import dev.deepu.fast.app.images.LocalConserveData
 import dev.deepu.fast.app.images.LocalPicturesFactory
 import dev.deepu.fast.app.newthread.Share
 import dev.deepu.fast.app.newthread.ShareWindow
@@ -126,7 +128,8 @@ private fun streamsOf(intent: Intent): List<Uri> {
 
 @Composable
 internal fun FastApp.ProvidePictures(content: @Composable () -> Unit) {
-  CompositionLocalProvider(LocalPicturesFactory provides ::pictures, content = content)
+  val conserveData = core.conserveData.collectAsStateWithLifecycle().value
+  CompositionLocalProvider(LocalPicturesFactory provides ::pictures, LocalConserveData provides conserveData, content = content)
 }
 
 internal fun ComponentActivity.systemBars(dark: Boolean) {

@@ -535,6 +535,7 @@ private fun evidenceOf(item: TurnItem, source: ThreadId?): EvidenceRef? {
     is TurnItem.FileSearch -> EvidenceRef(EvidenceKind.FileSearch, at, fetches = true, running = running, source = source)
     is TurnItem.WebSearch -> EvidenceRef(EvidenceKind.WebSearch, at, fetches = true, running = running, source = source)
     is TurnItem.DynamicTool -> EvidenceRef(EvidenceKind.Tool, at, fetches = !item.outputExpired, running = running, local = item.input, source = source, outputExpired = item.outputExpired)
+    is TurnItem.Reasoning -> if (item.detail is Detail.Clipped) EvidenceRef(EvidenceKind.Reasoning, at, fetches = true, running = false, source = source) else null
     else -> null
   }
 }

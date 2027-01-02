@@ -179,7 +179,7 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     port.admitted(next)
   }
 
-  private fun nextCheckAt(startedAtMs: Long, now: Long): Long = minOf(now + limits.giveUpMs, startedAtMs + limits.longestReadMs)
+  private fun nextCheckAt(startedAtMs: Long, now: Long): Long = minOf(now + lane.giveUpMs, startedAtMs + limits.longestReadMs)
 
   private fun end(done: ThreadId, end: End) {
     val read = reads.remove(done) ?: return
@@ -234,6 +234,8 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
 
   /** The threads worth a copy, in the order they should get one. */
   private fun candidates(state: ShellState, asking: ChildAsks): List<Candidate> {
+    val limit = lane.threads
+    if (limit <= 0) return emptyList()
     val active = ArrayList<Active>()
     val now = port.nowMs
     val patches = port.patches
@@ -250,9 +252,13 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     return active
       .mapIndexed { index, it -> it to placeOf(it, index) }
       .sortedBy { (_, place) -> place }
-      .take(lane.threads)
+      .take(limit)
       .mapIndexed { rank, (it, place) -> Candidate(it.summary.id, rank, place, isAtWork(it.summary), priorityOf(it.summary.id, place)) }
-      .filter { candidate -> dropped[candidate.thread].let { it == null || candidate.place < it } && !(isCacheFull && candidate.place == Place.Rest) }
+      .filter { candidate ->
+        dropped[candidate.thread].let { it == null || candidate.place < it } &&
+          !(isCacheFull && candidate.place == Place.Rest) &&
+          !(lane.isMetered && candidate.place == Place.Rest && !port.stored(candidate.thread).isKnown)
+      }
       .sortedBy { it.priority }
   }
 

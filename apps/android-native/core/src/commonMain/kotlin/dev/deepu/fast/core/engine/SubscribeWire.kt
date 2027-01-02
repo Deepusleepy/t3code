@@ -40,7 +40,13 @@ internal object SubscribeWire {
       append('}')
     }
 
-  fun shell(after: Seq, optIns: OptInSet, eventLogId: String? = null, omitOlderDelegatedTasks: Boolean = false): String =
+  fun shell(
+    after: Seq,
+    optIns: OptInSet,
+    eventLogId: String? = null,
+    omitOlderDelegatedTasks: Boolean = false,
+    knownProjectIdentities: String? = null,
+  ): String =
     buildString(128) {
       append('{')
       if (after.isKnown) append("\"afterSequence\":").append(after.value)
@@ -49,6 +55,11 @@ internal object SubscribeWire {
       if (omitOlderDelegatedTasks) {
         if (length > 1) append(',')
         append("\"omitOlderDelegatedTasks\":true")
+      }
+      if (after.isKnown && !knownProjectIdentities.isNullOrEmpty()) {
+        if (length > 1) append(',')
+        append("\"knownProjectIdentities\":")
+        JsonWriter.quote(this, knownProjectIdentities)
       }
       append('}')
     }

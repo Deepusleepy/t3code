@@ -11,6 +11,7 @@ import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
+import dev.deepu.fast.core.present.EvidenceRef
 import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.MessageAuthor
@@ -53,10 +54,10 @@ internal class RowFactory {
   fun assistant(id: MessageId, text: TextChunks, streaming: Boolean) =
     AssistantMessageRow(null, id, text, null, streaming)
 
-  fun reasoning(key: String, itemId: ItemId, text: TextChunks, streaming: Boolean, summary: FeedLabel): ReasoningRow {
+  fun reasoning(key: String, itemId: ItemId, text: TextChunks, streaming: Boolean, summary: FeedLabel, evidence: EvidenceRef? = null): ReasoningRow {
     val prior = findByKey(key) as? ReasoningRow
     val preview = if (prior != null && prior.text === text) prior.preview else preview(text)
-    return ReasoningRow(key, null, itemId, text, preview, streaming, summary)
+    return ReasoningRow(key, null, itemId, text, preview, streaming, summary, evidence)
   }
 
   fun runFold(key: String, runId: RunId, kind: FoldKind, start: Long?, end: Long?, hidden: Int, agents: Int) =
