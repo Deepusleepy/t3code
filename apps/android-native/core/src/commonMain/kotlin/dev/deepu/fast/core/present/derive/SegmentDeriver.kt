@@ -834,7 +834,7 @@ internal class SegmentDeriver(
         live ->
           if (latest.isReasoning) {
             val thought = latest.thoughtHead?.let { FeedLabels.compact(FeedLabels.liveThoughtLine(it)) }.orEmpty()
-            if (thought.isNotEmpty()) Activity.thought(latest.lifecycle == Lifecycle.InProgress) else latest.liveSummary(true)
+            if (thought.isNotEmpty()) FeedLabel.Said(thought) else Activity.thought(latest.lifecycle == Lifecycle.InProgress)
           } else {
             latest.liveSummary(true)
           }

@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.present
 
+import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.BackgroundKind
@@ -329,7 +330,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
           val detail = if (item.text.isEmpty) null else RowFactory.preview(item.text)
           val summary =
             if (row.live && entryIndex == row.entries.lastIndex) {
-              if (label is FeedLabel.Said) Activity.thought(item.streaming)
+              if (label is FeedLabel.Said) label
               else FeedLabels.compact(head.trim()).let { if (it.isEmpty()) Activity.thought(item.streaming) else FeedLabel.Said(it) }
             } else {
               row.summary
@@ -605,6 +606,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         totalSegmentVisible = tailStart + addedVisible
         delta.thinkingRow?.let(tailRows::add)
         if (pending.rows.isNotEmpty()) tailRows.addAll(pending.rows)
+        pendingThinking(delta.thinkingRow, pending.rows, state)?.let(tailRows::add)
         placeTail(tailStart, tailRows, state)
         if (keysFellBack) segVisibleValid = false
       } else {
@@ -621,6 +623,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         totalSegmentVisible = timeline.size
         delta.thinkingRow?.let(timeline::add)
         if (pending.rows.isNotEmpty()) timeline.addAll(pending.rows)
+        pendingThinking(delta.thinkingRow, pending.rows, state)?.let(timeline::add)
         place(timeline, state)
         segVisibleValid = !keysFellBack && rows.isNotEmpty()
       }
@@ -716,6 +719,22 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       rows.add(UserMessageRow(null, shown.messageId, shown.text, shown.attachments, shown.createdAtMs, pending))
     }
     return Pending(rows, others ?: emptyList())
+  }
+
+  private fun pendingThinking(liveThinking: FeedRow?, pendingRows: List<FeedRow>, state: ThreadState): FeedRow? {
+    if (liveThinking != null || pendingRows.isEmpty()) return null
+    val hasActiveSend =
+      pendingRows.any { row ->
+        val pending = (row as? UserMessageRow)?.delivery as? Delivery.Pending ?: return@any false
+        pending.operation.phase == OperationPhase.Sending && pending.mode != SendMode.Queue
+      }
+    if (!hasActiveSend) return null
+    var activeRun = false
+    state.runs.forEach { run ->
+      if (run.status == RunStatus.Preparing || run.status == RunStatus.Running || run.status == RunStatus.Waiting) activeRun = true
+    }
+    if (activeRun) return null
+    return PENDING_THINKING_ROW
   }
 
   private fun represented(state: ThreadState, messageId: String): Boolean {
@@ -1144,6 +1163,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     private const val NO_ENTRY = -1
     private const val LABEL_CHARS = 60
     private val NO_PENDING = Pending(emptyList(), emptyList())
+    private val PENDING_THINKING_ROW = ReasoningRow(FeedDeriver.LIVE_ACTIVITY_ROW_KEY, null, ItemId(""), TextChunks.Empty, "", true, Activity.THINKING)
     private const val FOLDED_ROW = -2
 
     private fun sameIgnoringKey(held: FeedRow, row: FeedRow): Boolean = sameButBlocks(held, row, key = held.key)

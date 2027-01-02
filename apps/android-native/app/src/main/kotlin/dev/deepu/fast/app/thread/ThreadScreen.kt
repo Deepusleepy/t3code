@@ -1,5 +1,11 @@
 package dev.deepu.fast.app.thread
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import dev.deepu.fast.app.ui.LocalConnectingHosts
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -351,7 +357,7 @@ fun ThreadScreen(
             request is ApprovalCard -> "Approval needed"
             request is QuestionCard && request.prompts.any { it.requirement == dev.deepu.fast.core.present.Requirement.Required } -> "Question"
             model.stop?.isUnderWay == true -> "Stopping"
-            model.stop?.leftBehind == false -> "Working"
+            model.stop?.leftBehind == false && !transcript.liveRunVisible -> "Working"
             header.family.parent != null -> header.family.parent?.let(Words::parentOf)
             else -> null
           }
@@ -690,7 +696,11 @@ private fun ThreadEmpty(status: ThreadStatus, isLoaded: Boolean, modifier: Modif
 @Composable
 @NonRestartableComposable
 private fun ScrollToEndButton(handle: TranscriptHandle) {
-  if (!handle.atEnd) {
+  AnimatedVisibility(
+    visible = handle.showScrollToEnd,
+    enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.85f),
+    exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f),
+  ) {
     val theme = Fast.theme
     Pressable(
       onClick = handle::scrollToEnd,

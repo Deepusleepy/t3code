@@ -3,10 +3,6 @@ package dev.deepu.fast.app.thread
 import android.os.SystemClock
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -26,8 +22,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,6 +64,7 @@ import dev.deepu.fast.app.ui.Reasoning
 import dev.deepu.fast.app.ui.ReportScroll
 import dev.deepu.fast.app.ui.RunFold
 import dev.deepu.fast.app.ui.SteppedShimmer
+import dev.deepu.fast.app.ui.StreamingRevealTracker
 import dev.deepu.fast.app.ui.Subagent
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.Unsupported
@@ -89,6 +88,7 @@ import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
 import dev.deepu.fast.core.present.FeedRow
+import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.MessageAuthor
 import dev.deepu.fast.core.present.NoticeRow
 import dev.deepu.fast.core.present.OlderHistory
@@ -107,8 +107,23 @@ import dev.deepu.fast.core.present.WorkGroupRow
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.sidechat.ForkPoint
 import kotlin.math.abs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
+
+enum class FollowMode { Following, Released }
+
+fun LazyListState.distanceFromBottomPx(): Int {
+  val info = layoutInfo
+  val total = info.totalItemsCount
+  if (total == 0) return 0
+  val last = info.visibleItemsInfo.lastOrNull() ?: return Int.MAX_VALUE
+  if (last.index < total - 1) return Int.MAX_VALUE
+  val contentEnd = last.offset + last.size + info.afterContentPadding
+  return (contentEnd - info.viewportEndOffset).coerceAtLeast(0)
+}
 
 /**
  * The list items of [rows]: one per row, except a long finished reply, which is one item per
@@ -116,25 +131,17 @@ import kotlinx.coroutines.flow.filter
  * than one. Every item knows the row that owns it.
  */
 @Immutable
-class TranscriptItems(val rows: List<FeedRow>, splitKey: String?) {
-  private val pieces: Array<List<ReplyPiece>?>?
-  private val starts: IntArray?
+class TranscriptItems private constructor(
+  val rows: List<FeedRow>,
+  internal val splitKey: String?,
+  private val pieces: Array<List<ReplyPiece>?>?,
+  private val starts: IntArray?,
+  private val splitRow: Int,
+) {
+  constructor(rows: List<FeedRow>, splitKey: String?) : this(rows, splitKey, buildLayout(rows, splitKey))
 
-  init {
-    val splitRow = if (splitKey == null) -1 else rows.indexOfLast { it.key == splitKey }
-    var split: Array<List<ReplyPiece>?>? = null
-    for (index in rows.indices) {
-      val row = rows[index] as? AssistantMessageRow ?: continue
-      val planned = row.pieces ?: (if (index == splitRow) ReplyPieces.ofBlocks(row.blocks) else null) ?: continue
-      val held = split ?: arrayOfNulls<List<ReplyPiece>>(rows.size).also { split = it }
-      held[index] = planned
-    }
-    pieces = split
-    starts =
-      split?.let { held ->
-        IntArray(rows.size + 1).also { for (index in rows.indices) it[index + 1] = it[index] + (held[index]?.size ?: 1) }
-      }
-  }
+  private constructor(rows: List<FeedRow>, splitKey: String?, built: BuiltLayout) :
+    this(rows, splitKey, built.pieces, built.starts, built.splitRow)
 
   val count: Int = starts?.last() ?: rows.size
 
@@ -212,6 +219,8 @@ class TranscriptItems(val rows: List<FeedRow>, splitKey: String?) {
     }
   }
 
+  private class BuiltLayout(val pieces: Array<List<ReplyPiece>?>?, val starts: IntArray?, val splitRow: Int)
+
   companion object {
     internal const val TYPE_HISTORY = 0
     private const val TYPE_USER = 1
@@ -234,6 +243,71 @@ class TranscriptItems(val rows: List<FeedRow>, splitKey: String?) {
     private const val TYPE_BLOCK_RULE = 106
     private const val TYPE_BLOCK_IMAGE = 107
     private const val TYPE_TEXT_PIECE = 108
+
+    private fun buildLayout(rows: List<FeedRow>, splitKey: String?): BuiltLayout {
+      val splitRow = if (splitKey == null) -1 else rows.indexOfLast { it.key == splitKey }
+      var split: Array<List<ReplyPiece>?>? = null
+      for (index in rows.indices) {
+        val row = rows[index] as? AssistantMessageRow ?: continue
+        val planned = row.pieces ?: (if (index == splitRow) ReplyPieces.ofBlocks(row.blocks) else null) ?: continue
+        val held = split ?: arrayOfNulls<List<ReplyPiece>>(rows.size).also { split = it }
+        held[index] = planned
+      }
+      val starts =
+        split?.let { held ->
+          IntArray(rows.size + 1).also { for (index in rows.indices) it[index + 1] = it[index] + (held[index]?.size ?: 1) }
+        }
+      return BuiltLayout(split, starts, splitRow)
+    }
+
+    internal fun update(previous: TranscriptItems?, rows: List<FeedRow>, splitKey: String?): TranscriptItems {
+      if (previous == null) return TranscriptItems(rows, splitKey)
+      if (previous.rows === rows && previous.splitKey == splitKey) return previous
+      if (previous.splitKey != splitKey || previous.rows.size != rows.size || rows.isEmpty()) {
+        return TranscriptItems(rows, splitKey)
+      }
+      val prevRows = previous.rows
+      var changedAt = -1
+      for (i in rows.lastIndex downTo 0) {
+        if (prevRows[i] !== rows[i]) {
+          if (changedAt >= 0) return TranscriptItems(rows, splitKey)
+          changedAt = i
+        }
+      }
+      if (changedAt < 0) {
+        return TranscriptItems(rows, splitKey, previous.pieces, previous.starts, previous.splitRow)
+      }
+      val row = rows[changedAt]
+      val prevRow = prevRows[changedAt]
+      if (row.key != prevRow.key) return TranscriptItems(rows, splitKey)
+      val splitRow = previous.splitRow
+      val assistant = row as? AssistantMessageRow
+      val prevPlanned = previous.pieces?.get(changedAt)
+      if (assistant != null && changedAt == splitRow && assistant.pieces == null) {
+        val blockCount = assistant.blocks?.size ?: 0
+        if (prevPlanned != null && blockCount == prevPlanned.size && blockCount > 0 && prevPlanned.all { it.kind == PieceKind.Block }) {
+          return TranscriptItems(rows, splitKey, previous.pieces, previous.starts, splitRow)
+        }
+        val nextPlanned = ReplyPieces.ofBlocks(assistant.blocks)
+        if (nextPlanned == null && prevPlanned == null) {
+          return TranscriptItems(rows, splitKey, previous.pieces, previous.starts, splitRow)
+        }
+        if (changedAt == rows.lastIndex && nextPlanned != null) {
+          val nextPieces = previous.pieces?.copyOf() ?: arrayOfNulls(rows.size)
+          nextPieces[changedAt] = nextPlanned
+          val nextStarts =
+            if (previous.starts != null) {
+              previous.starts.copyOf().also { it[rows.size] = it[changedAt] + nextPlanned.size }
+            } else {
+              IntArray(rows.size + 1).also { for (idx in rows.indices) it[idx + 1] = it[idx] + (nextPieces[idx]?.size ?: 1) }
+            }
+          return TranscriptItems(rows, splitKey, nextPieces, nextStarts, splitRow)
+        }
+      } else if (assistant == null && prevPlanned == null) {
+        return TranscriptItems(rows, splitKey, previous.pieces, previous.starts, splitRow)
+      }
+      return TranscriptItems(rows, splitKey)
+    }
 
     fun isItemOf(itemKey: String, rowKey: String): Boolean {
       if (itemKey == rowKey) return true
@@ -280,44 +354,173 @@ private const val HISTORY_KEY = "history:"
 
 private const val LOAD_OLDER_WITHIN_ROWS = 4
 
+private val REPIN_SLOP_DP = 24.dp
+private val SCROLL_TO_END_THRESHOLD_DP = 320.dp
+private val LIVE_RUN_HEADER_THRESHOLD_DP = 200.dp
+
+private sealed interface FollowEvent {
+  data class Settled(val firstIndex: Int, val firstOffset: Int) : FollowEvent
+
+  data class Grow(val totalItems: Int, val lastVisibleIndex: Int, val distancePx: Int, val viewportHeight: Int) : FollowEvent
+
+  data object ExternalBackwardScroll : FollowEvent
+}
+
 @Stable
 class TranscriptHandle internal constructor(val list: LazyListState, following: Boolean, private var caughtUp: Boolean, private val nowMs: () -> Long) {
-  internal var following = following
-  internal var locating = false
+  var mode by mutableStateOf(if (following) FollowMode.Following else FollowMode.Released)
+    internal set
+
+  internal var following: Boolean
+    get() = mode == FollowMode.Following
+    set(value) {
+      mode = if (value) FollowMode.Following else FollowMode.Released
+    }
+
+  internal var locating by mutableStateOf(false)
   private var items: TranscriptItems? = null
   private var headerCount = 0
   private var followedRow: FeedRow? = null
-  private var shownAtMs: Long? = null
   private var asksForEnd = false
-  private var isHeld = false
-  private var wasTouched = false
+  internal var isUserDragging by mutableStateOf(false)
   internal var lastHeight = -1
   internal var lastIndex = -1
+  internal var repinSlopPx = 0
+  internal var scrollToEndThresholdPx = 0
+  internal var liveRunHeaderThresholdPx = 0
+  internal var scope: CoroutineScope? = null
+  internal var ownScrollDepth = 0
+  private var smoothScrollJob: Job? = null
+  private var liveFoldKey by mutableStateOf<String?>(null)
+  private var lastObservedFirstIndex = -1
+  private var lastObservedFirstOffset = -1
 
   val atEnd: Boolean by derivedStateOf { !list.canScrollForward }
 
-  fun scrollToEnd() {
-    followNextAppend()
-    if (lastIndex >= 0) list.requestScrollToItem(lastIndex, END_OFFSET)
+  val distanceFromBottomPx: Int by derivedStateOf { list.distanceFromBottomPx() }
+
+  val showScrollToEnd: Boolean by derivedStateOf {
+    mode == FollowMode.Released && !locating && distanceFromBottomPx > scrollToEndThresholdPx
   }
 
-  fun followNextAppend() {
-    following = true
-    asksForEnd = true
+  val liveRunVisible: Boolean by derivedStateOf {
+    val key = liveFoldKey ?: return@derivedStateOf false
+    if (mode == FollowMode.Following) return@derivedStateOf true
+    val visible = list.layoutInfo.visibleItemsInfo
+    if (visible.isEmpty()) return@derivedStateOf false
+    if (distanceFromBottomPx <= liveRunHeaderThresholdPx) return@derivedStateOf true
+    visible.any { it.key == key }
   }
 
-  internal fun held(isHeld: Boolean) {
-    this.isHeld = isHeld
-    if (!isHeld) return
-    wasTouched = true
+  fun releaseFollow() {
+    smoothScrollJob?.cancel()
+    smoothScrollJob = null
+    mode = FollowMode.Released
     asksForEnd = false
   }
 
-  /** Follows again once the page rests at its end, whatever made it stop. */
+  fun snapToFollow() {
+    smoothScrollJob?.cancel()
+    smoothScrollJob = null
+    mode = FollowMode.Following
+    asksForEnd = true
+    lastObservedFirstIndex = -1
+    if (lastIndex >= 0) {
+      ownScrollDepth++
+      try {
+        list.requestScrollToItem(lastIndex, END_OFFSET)
+      } finally {
+        ownScrollDepth--
+      }
+    }
+  }
+
+  fun scrollToEnd() {
+    mode = FollowMode.Following
+    asksForEnd = true
+    lastObservedFirstIndex = -1
+    val targetIndex = lastIndex
+    if (targetIndex < 0) return
+    val activeScope = scope
+    if (activeScope == null) {
+      ownScrollDepth++
+      try {
+        list.requestScrollToItem(targetIndex, END_OFFSET)
+      } finally {
+        ownScrollDepth--
+      }
+      return
+    }
+    smoothScrollJob?.cancel()
+    smoothScrollJob =
+      activeScope.launch {
+        ownScrollDepth++
+        try {
+          val info = list.layoutInfo
+          val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+          val dist = list.distanceFromBottomPx()
+          if (targetIndex - lastVisible <= 8 && dist <= info.viewportSize.height * 3) {
+            list.animateScrollToItem(targetIndex, END_OFFSET)
+          } else {
+            list.scrollToItem((targetIndex - 4).coerceAtLeast(0))
+            list.animateScrollToItem(targetIndex, END_OFFSET)
+          }
+          recordCurrentLayoutPosition()
+        } finally {
+          ownScrollDepth--
+        }
+      }
+  }
+
+  fun followNextAppend() {
+    snapToFollow()
+  }
+
+  internal fun held(isHeld: Boolean) {
+    isUserDragging = isHeld
+  }
+
   internal fun followsFromHere(): Boolean {
     if (locating) return false
-    if (!isHeld && atEnd && !list.isScrollInProgress && list.layoutInfo.visibleItemsInfo.isNotEmpty()) following = true
-    return following
+    if (!isUserDragging && mode == FollowMode.Released && !list.isScrollInProgress && list.layoutInfo.visibleItemsInfo.isNotEmpty() && list.distanceFromBottomPx() <= repinSlopPx) {
+      mode = FollowMode.Following
+    }
+    return mode == FollowMode.Following
+  }
+
+  internal suspend fun followContentGrowth(targetIndex: Int, lastVisibleIndex: Int, distancePx: Int, viewportHeight: Int) {
+    if (mode != FollowMode.Following || locating || targetIndex < 0) return
+    ownScrollDepth++
+    try {
+      if (lastVisibleIndex < targetIndex || distancePx > viewportHeight) {
+        list.scrollToItem(targetIndex, END_OFFSET)
+      } else {
+        list.dispatchRawDelta(distancePx.toFloat())
+        if (list.distanceFromBottomPx() > 0) {
+          list.scrollToItem(targetIndex, END_OFFSET)
+        }
+      }
+      recordCurrentLayoutPosition()
+    } finally {
+      ownScrollDepth--
+    }
+  }
+
+  internal fun isExternalBackwardScroll(firstIndex: Int, firstOffset: Int, distancePx: Int): Boolean {
+    if (lastObservedFirstIndex >= 0 && ownScrollDepth == 0 && !locating && mode == FollowMode.Following && distancePx > 0) {
+      return firstIndex < lastObservedFirstIndex || (firstIndex == lastObservedFirstIndex && firstOffset < lastObservedFirstOffset)
+    }
+    return false
+  }
+
+  internal fun recordScrollPosition(firstIndex: Int, firstOffset: Int) {
+    lastObservedFirstIndex = firstIndex
+    lastObservedFirstOffset = firstOffset
+  }
+
+  internal fun recordCurrentLayoutPosition() {
+    val first = list.layoutInfo.visibleItemsInfo.firstOrNull() ?: return
+    recordScrollPosition(first.index, -first.offset)
   }
 
   internal fun update(next: TranscriptItems, nextHeaderCount: Int, isCurrent: Boolean, target: String? = null) {
@@ -328,35 +531,51 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
     items = next
     headerCount = nextHeaderCount
     lastIndex = next.count - 1 + nextHeaderCount
+    var activeFold: String? = null
+    val rows = next.rows
+    for (i in rows.lastIndex downTo 0) {
+      val row = rows[i]
+      if (row is RunFoldRow && row.kind == FoldKind.Working) {
+        activeFold = row.key
+        break
+      }
+    }
+    if (liveFoldKey != activeFold) liveFoldKey = activeFold
     if (locating) {
-      following = false
+      mode = FollowMode.Released
       if (target != null) {
         val index = next.indexOfKey(target)
-        if (index >= 0) list.requestScrollToItem(index + nextHeaderCount)
+        if (index >= 0) {
+          ownScrollDepth++
+          try {
+            list.requestScrollToItem(index + nextHeaderCount)
+          } finally {
+            ownScrollDepth--
+          }
+        }
       }
       return
     }
-    val last = next.rows.lastOrNull() ?: return
+    val last = rows.lastOrNull() ?: return
     val endChanged = last !== followedRow || lastIndex != previousLastIndex
-    followsFromHere()
-    if (isLateNews(last)) following = false
     followedRow = last
-    if (shownAtMs == null) shownAtMs = nowMs()
     if (isCurrent) caughtUp = true
-    if (following) {
-      if (endChanged) list.requestScrollToItem(lastIndex, END_OFFSET)
+    if (mode == FollowMode.Following) {
+      if (endChanged || (changed && list.distanceFromBottomPx() > 0)) {
+        lastObservedFirstIndex = -1
+        ownScrollDepth++
+        try {
+          list.requestScrollToItem(lastIndex, END_OFFSET)
+        } finally {
+          ownScrollDepth--
+        }
+      }
     } else if (changed) {
       keepReadingPosition(previous, next, previousHeaderCount)
     }
   }
 
-  /** Whether [last] comes from an opened thread catching up once the reader is reading, so going to it would take the page away. */
-  private fun isLateNews(last: FeedRow): Boolean {
-    val shownAt = shownAtMs ?: return false
-    return !caughtUp && !asksForEnd && followedRow?.key != last.key && (wasTouched || nowMs() - shownAt > CATCHES_UP_SILENTLY_MS)
-  }
-
-  internal fun saved() = booleanArrayOf(following, caughtUp)
+  internal fun saved() = booleanArrayOf(mode == FollowMode.Following, caughtUp)
 
   private fun keepReadingPosition(previous: TranscriptItems?, next: TranscriptItems, previousHeaderCount: Int) {
     val anchor = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key != HISTORY_KEY } ?: return
@@ -374,7 +593,14 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
   }
 
   private fun place(anchor: LazyListItemInfo, index: Int) {
-    if (index != anchor.index) list.requestScrollToItem(index, -anchor.offset)
+    if (index != anchor.index) {
+      ownScrollDepth++
+      try {
+        list.requestScrollToItem(index, -anchor.offset)
+      } finally {
+        ownScrollDepth--
+      }
+    }
   }
 
   private companion object {
@@ -417,16 +643,29 @@ fun Transcript(
   if (core != null) ReportScroll(core, list)
   val theme = Fast.theme
   val replyTheme = remember(theme) { theme.replyTheme() }
+  val revealTracker = remember(handle) { StreamingRevealTracker() }
+  revealTracker.seedInitialRows(rows)
   var held by remember { mutableStateOf<String?>(null) }
   val live = remember(rows) { TranscriptItems.streamingSplitKey(rows) }
   if (live != null && live != held) SideEffect { held = live }
-  val items = remember(rows, live, held) { TranscriptItems(rows, live ?: held) }
+  val itemsCache = remember(handle) { arrayOfNulls<TranscriptItems>(1) }
+  val items = remember(rows, live, held) {
+    TranscriptItems.update(itemsCache[0], rows, live ?: held).also { itemsCache[0] = it }
+  }
   val cuts = remember(handle, LocalDensity.current) { CutPool() }
   val codeMeasurer = rememberTextMeasurer(cacheSize = 16)
   val headerCount = if (older != OlderHistory.None) 1 else 0
   var opened by rememberSaveable { mutableStateOf(false) }
   val initial = if (!opened && lastMessage && !locating) rows.lastOrNull { it is UserMessageRow }?.key else null
+  val density = LocalDensity.current
+  val repinSlopPx = with(density) { REPIN_SLOP_DP.roundToPx() }
+  val scrollToEndThresholdPx = with(density) { SCROLL_TO_END_THRESHOLD_DP.roundToPx() }
+  val liveRunHeaderThresholdPx = with(density) { LIVE_RUN_HEADER_THRESHOLD_DP.roundToPx() }
   SideEffect {
+    handle.scope = scope
+    handle.repinSlopPx = repinSlopPx
+    handle.scrollToEndThresholdPx = scrollToEndThresholdPx
+    handle.liveRunHeaderThresholdPx = liveRunHeaderThresholdPx
     if (locating || rows.isNotEmpty()) opened = true
     handle.locating = locating || initial != null
     handle.update(items, headerCount, isCurrent, target ?: initial)
@@ -442,9 +681,12 @@ fun Transcript(
     snap?.cancel()
     snap = scope.launch { animate(distance, 0f, animationSpec = spring(dampingRatio = .92f)) { value, _ -> distance = value } }
   }
-  val peekConnection = remember(scope) {
+  val scrollConnection = remember(scope, handle, list) {
     object : NestedScrollConnection {
       override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (source == NestedScrollSource.UserInput && available.y > 0f && list.canScrollBackward) {
+          handle.releaseFollow()
+        }
         if (currentKeepTimes || source != NestedScrollSource.UserInput || distance <= 0f || available.x >= 0f) return Offset.Zero
         snap?.cancel()
         val consumed = available.x.coerceAtLeast(-distance)
@@ -470,9 +712,43 @@ fun Transcript(
       }
     }
   }
-  LaunchedEffect(list) {
-    snapshotFlow { list.isScrollInProgress }.distinctUntilChanged().collect { scrolling ->
-      handle.following = !handle.locating && !scrolling && !list.canScrollForward
+  LaunchedEffect(list, handle) {
+    snapshotFlow {
+      val info = list.layoutInfo
+      val total = info.totalItemsCount
+      if (total == 0) return@snapshotFlow null
+      val first = info.visibleItemsInfo.firstOrNull() ?: return@snapshotFlow null
+      val last = info.visibleItemsInfo.lastOrNull() ?: return@snapshotFlow null
+      val firstIdx = first.index
+      val firstOff = -first.offset
+      val dist = list.distanceFromBottomPx()
+      if (handle.isExternalBackwardScroll(firstIdx, firstOff, dist)) {
+        return@snapshotFlow FollowEvent.ExternalBackwardScroll
+      }
+      if (handle.mode != FollowMode.Following || handle.locating) {
+        return@snapshotFlow FollowEvent.Settled(firstIdx, firstOff)
+      }
+      if (dist <= 0) return@snapshotFlow FollowEvent.Settled(firstIdx, firstOff)
+      FollowEvent.Grow(total, last.index, dist, info.viewportSize.height)
+    }.collect { event ->
+      when (event) {
+        null -> Unit
+        is FollowEvent.Settled -> handle.recordScrollPosition(event.firstIndex, event.firstOffset)
+        FollowEvent.ExternalBackwardScroll -> handle.releaseFollow()
+        is FollowEvent.Grow ->
+          handle.followContentGrowth(event.totalItems - 1, event.lastVisibleIndex, event.distancePx, event.viewportHeight)
+      }
+    }
+  }
+  LaunchedEffect(list, handle) {
+    snapshotFlow {
+      Triple(list.isScrollInProgress, handle.isUserDragging, list.distanceFromBottomPx())
+    }.distinctUntilChanged().collect { (scrolling, dragging, dist) ->
+      if (handle.mode == FollowMode.Released && !handle.locating && !scrolling && !dragging &&
+        list.layoutInfo.visibleItemsInfo.isNotEmpty() && dist <= handle.repinSlopPx
+      ) {
+        handle.mode = FollowMode.Following
+      }
     }
   }
   LaunchedEffect(list) {
@@ -503,7 +779,6 @@ fun Transcript(
     snapshotFlow { currentItems.rowIndexOf(list.firstVisibleItemIndex - currentHeaderCount) < LOAD_OLDER_WITHIN_ROWS }.distinctUntilChanged().filter { it }.collect { loadOlder() }
   }
   val dock = LocalDockHeight.current
-  val density = LocalDensity.current
   val padding = remember(theme.space, topInset, bottomInset, dock, density) {
     val base = PaddingValues(start = 18.dp, end = 18.dp, top = theme.space.feedTop + topInset, bottom = theme.space.feedBottom + bottomInset)
     object : PaddingValues by base {
@@ -514,7 +789,7 @@ fun Transcript(
     LazyColumn(
       state = list,
       modifier =
-        modifier.nestedScroll(peekConnection).pointerInput(keepTimes) {
+        modifier.nestedScroll(scrollConnection).pointerInput(keepTimes) {
           if (keepTimes) return@pointerInput
           val edge = 24.dp.toPx()
           val slop = viewConfiguration.touchSlop
@@ -547,8 +822,13 @@ fun Transcript(
         }.layout { measurable, constraints ->
           val height = (constraints.maxHeight - topInset.roundToPx() - bottomInset.roundToPx() - dock.intValue).coerceAtLeast(0)
           if (handle.lastHeight != height) {
-            if (handle.lastHeight >= 0 && handle.followsFromHere() && handle.lastIndex >= 0) {
-              list.requestScrollToItem(handle.lastIndex, END_OFFSET)
+            if (handle.lastHeight >= 0 && handle.mode == FollowMode.Following && !handle.locating && handle.lastIndex >= 0) {
+              handle.ownScrollDepth++
+              try {
+                list.requestScrollToItem(handle.lastIndex, END_OFFSET)
+              } finally {
+                handle.ownScrollDepth--
+              }
             }
             handle.lastHeight = height
           }
@@ -599,6 +879,8 @@ fun Transcript(
                 last = last,
                 cut = cut,
                 unfinishedLine = unfinishedLine,
+                streaming = row.streaming,
+                revealTracker = revealTracker,
               )
             } else {
               val sliced = remember(row.text, piece) { row.text.slice(piece.from, piece.to).removeSuffix("\n") }
@@ -625,7 +907,7 @@ fun Transcript(
             MessageActions(row, fold, actions, showTime, keepTimes, toggleTimes, distanceProvider, showActions) {
               if (row is AssistantMessageRow) {
                 CompositionLocalProvider(LocalFastTheme provides replyTheme) {
-                  AssistantMessage(row, final = false, actions)
+                  AssistantMessage(row, final = false, actions, revealTracker)
                 }
               } else if (row is UserMessageRow) {
                 if (row.delivery == Delivery.Sent) SentBubble(row, row.key in expanded, actions)
@@ -671,6 +953,8 @@ private fun AssistantPieceItem(
   last: Boolean,
   cut: CutBlock?,
   unfinishedLine: Boolean,
+  streaming: Boolean,
+  revealTracker: StreamingRevealTracker,
 ) {
   MessageActions(
     rowKey = rowKey,
@@ -686,7 +970,7 @@ private fun AssistantPieceItem(
     currentRow = currentRow,
   ) {
     CompositionLocalProvider(LocalFastTheme provides replyTheme) {
-      AssistantBlockPiece(block, piece, part, first, last, cut, unfinishedLine)
+      AssistantBlockPiece(block, piece, part, first, last, cut, unfinishedLine, rowKey, streaming, revealTracker)
     }
   }
 }

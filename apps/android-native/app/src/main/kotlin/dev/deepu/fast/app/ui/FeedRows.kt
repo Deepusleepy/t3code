@@ -67,6 +67,7 @@ import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
+import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.NoticeLevel
 import dev.deepu.fast.core.present.NoticeRow
 import dev.deepu.fast.core.present.OperationModel
@@ -237,6 +238,11 @@ internal fun TextChunks.hasUnfinishedTableRow(): Boolean {
 
 @Composable
 fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: TranscriptActions) {
+  AssistantMessage(row, final, actions, revealTracker = null)
+}
+
+@Composable
+internal fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: TranscriptActions, revealTracker: StreamingRevealTracker?) {
   val theme = Fast.theme
   val finished = final && !row.streaming
   Column(
@@ -245,8 +251,11 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: Transcri
       .padding(bottom = if (finished) theme.space.assistantGapFinal else 8.dp)
   ) {
     val blocks = row.blocks
+    val plainKey = if (revealTracker != null) StreamingRevealTracker.blockKey(row.key, -1) else ""
     if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, unfinishedLine = row.streaming && row.text.hasUnfinishedTableRow())
-    else Txt(remember(row) { row.text.toString() }, theme.type.body, theme.colors.foreground)
+    else if (revealTracker != null && (row.streaming || revealTracker.isDraining(plainKey))) {
+      StreamingPlainText(row.key, remember(row) { row.text.toString() }, row.streaming, revealTracker)
+    } else Txt(remember(row) { row.text.toString() }, theme.type.body, theme.colors.foreground)
     if (finished) ReplyActions(row, actions)
   }
 }
@@ -261,6 +270,9 @@ internal fun AssistantBlockPiece(
   last: Boolean,
   cut: CutBlock?,
   unfinishedLine: Boolean,
+  rowKey: String = "",
+  streaming: Boolean = false,
+  revealTracker: StreamingRevealTracker? = null,
 ) {
   val theme = Fast.theme
   val split = piece.takeUnless { it.kind == PieceKind.Block }
@@ -272,7 +284,12 @@ internal fun AssistantBlockPiece(
         bottom = if (!last) 0.dp else 8.dp,
       )
   ) {
-    MarkdownPiece(block, theme.assistantMd, cut, unfinishedLine, split, part)
+    val blockKey = if (revealTracker != null) StreamingRevealTracker.blockKey(rowKey, piece.block) else ""
+    if (revealTracker != null && (streaming || revealTracker.isDraining(blockKey))) {
+      StreamingBlockView(rowKey, block, piece, part, cut, unfinishedLine, last, streaming, revealTracker)
+    } else {
+      MarkdownPiece(block, theme.assistantMd, cut, unfinishedLine, split, part)
+    }
   }
 }
 
@@ -328,6 +345,15 @@ fun RunFold(row: RunFoldRow, expanded: Boolean, onToggle: (String) -> Unit) {
   val colors = theme.colors
   val type = theme.type
   val style = type.footnoteMedium
+  val isWorking = row.kind == FoldKind.Working
+  val collapsible = !isWorking || row.agentCount > 0
+  val label =
+    if (isWorking) {
+      val start = row.startedAtEpochMs
+      if (start != null) "Working for ${Format.elapsed(start, LocalTicker.current.now.value)}" else "Working"
+    } else {
+      Words.runFold(row)
+    }
   Row(
     Modifier
       .fillMaxWidth()
@@ -337,13 +363,13 @@ fun RunFold(row: RunFoldRow, expanded: Boolean, onToggle: (String) -> Unit) {
         val line = theme.size.hairline.toPx()
         drawRect(colors.borderSubtle, Offset(0f, size.height - line), Size(size.width, line))
       }
-      .tap { onToggle(row.key) }
+      .then(if (collapsible) Modifier.tap { onToggle(row.key) } else Modifier)
       .padding(horizontal = theme.space.unit * 2),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit),
   ) {
-    Txt(Words.runFold(row), style, colors.foregroundMuted, maxLines = 1)
-    Icon(if (expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
+    Txt(label, style, colors.foregroundMuted, maxLines = 1)
+    if (collapsible) Icon(if (expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
     Box(Modifier.weight(1f))
     if (row.agentCount > 0) {
       Txt(
@@ -480,14 +506,15 @@ private fun WorkEntryView(entry: WorkEntry, expanded: Set<String>, actions: Tran
 fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit, actions: TranscriptActions? = null) {
   val theme = Fast.theme
   val type = theme.type
+  val expandable = !row.text.isEmpty
   Column(Modifier.fillMaxWidth().padding(bottom = theme.space.unit)) {
     WorkLine(
       glyph = Glyphs.Sparkle,
       label = remember(row.summary) { Words.say(row.summary) },
       live = row.streaming,
       failed = false,
-      chevron = expanded,
-      onClick = { onToggle(row.key) },
+      chevron = if (expandable) expanded else null,
+      onClick = if (expandable) ({ onToggle(row.key) }) else null,
     )
     val evidence = row.evidence
     if (expanded && evidence != null && actions != null) {
