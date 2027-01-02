@@ -11,8 +11,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -128,8 +130,12 @@ internal fun MessageActions(
 ) {
   var open by remember(rowKey) { mutableStateOf(false) }
   var citing by remember(rowKey) { mutableStateOf(false) }
+  val haptic = LocalHapticFeedback.current
   Column(Modifier.fillMaxWidth().pointerInput(rowKey) {
-    detectTapGestures(onLongPress = { open = true }, onTap = { open = true })
+    detectTapGestures(onLongPress = {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+      open = true
+    })
   }.semantics { onLongClick("Message actions") { open = true; true } }) {
     val clock = LocalIs24Hour.current
     val label = if (showTime && time != null && time > 0) remember(time, clock) {
@@ -267,11 +273,15 @@ internal fun SentBubble(row: UserMessageRow, expanded: Boolean, actions: Transcr
   val markdown = theme.userBubbleMd
   val author = row.author?.let { actions.author(it) }
   Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalAlignment = Alignment.End) {
-    if (author != null) Row(verticalAlignment = Alignment.CenterVertically) {
-      Txt(author.text, theme.type.labelMedium, colors.foregroundMuted)
+    if (author != null) Row(
+      Modifier.fillMaxWidth().padding(bottom = 4.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Txt(author.text, theme.type.labelMedium, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 2)
       author.open?.let {
         Box(actions.open(it).heightIn(min = theme.size.touch), contentAlignment = Alignment.Center) {
-          Txt("Open thread", theme.type.labelMedium, colors.primaryText)
+          Txt("Open thread", theme.type.labelMedium, colors.primaryText, maxLines = 1, softWrap = false)
         }
       }
     }

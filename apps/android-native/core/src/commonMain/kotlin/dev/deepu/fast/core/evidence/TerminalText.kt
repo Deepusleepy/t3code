@@ -12,9 +12,8 @@ internal data class TerminalTail(val text: String, val count: Int, val shortened
  * rebuild its screen.
  */
 internal class TerminalText(private val maxChars: Int) {
-  private val settled = ArrayDeque<String>()
-  private var settledChars = 0
-  private val lineScratch = StringBuilder()
+  private val settled = StringBuilder()
+  private var settledLines = 0
   private val rows = ArrayList<TerminalRow>().apply { add(TerminalRow()) }
   private val spares = ArrayList<TerminalRow>()
   private var row = 0
@@ -35,8 +34,8 @@ internal class TerminalText(private val maxChars: Int) {
     private set
 
   fun clear() {
-    settled.clear()
-    settledChars = 0
+    settled.setLength(0)
+    settledLines = 0
     clearScreen()
     savedRow = -1
     grown = 0
@@ -66,10 +65,8 @@ internal class TerminalText(private val maxChars: Int) {
   }
 
   fun text(): String {
-    val out = StringBuilder(settledChars + rows.sumOf { it.size + 1 })
-    for (i in 0 until settled.size) {
-      out.append(settled[i]).append('\n')
-    }
+    val out = StringBuilder(settled.length + rows.sumOf { it.size + 1 })
+    out.append(settled)
     rows.forEachIndexed { index, line ->
       if (index > 0) out.append('\n')
       line.appendTo(out, line.count)
@@ -79,20 +76,20 @@ internal class TerminalText(private val maxChars: Int) {
 
   fun tail(lines: Int, lineChars: Int): TerminalTail {
     val live = if (rows.size > 1 && rows.last().count == 0 || rows.size == 1 && rows[0].count == 0) rows.size - 1 else rows.size
-    val count = settled.size + live
+    val count = settledLines + live
     val out = StringBuilder()
     var shortened = false
-    val fromSettled = minOf(lines - minOf(lines, live), settled.size)
+    val fromSettled = minOf(lines - minOf(lines, live), settledLines)
     if (fromSettled > 0) {
-      for (i in settled.size - fromSettled until settled.size) {
-        val line = settled[i]
-        if (line.length > lineChars) {
-          shortened = true
-          out.append(line, 0, lineChars).append('…')
-        } else {
-          out.append(line)
-        }
+      var start = settled.length
+      repeat(fromSettled) { start = settled.lastIndexOf("\n", start - 2) + 1 }
+      while (start < settled.length) {
+        val end = settled.indexOf("\n", start)
+        if (end - start > lineChars) shortened = true
+        out.append(settled, start, minOf(end, start + lineChars))
+        if (end - start > lineChars) out.append('…')
         out.append('\n')
+        start = end + 1
       }
     }
     for (index in maxOf(0, live - lines) until live) {
@@ -313,9 +310,9 @@ internal class TerminalText(private val maxChars: Int) {
   }
 
   private fun dropSettled() {
-    if (settledChars > 0) dropped = true
-    settled.clear()
-    settledChars = 0
+    if (settled.isNotEmpty()) dropped = true
+    settled.setLength(0)
+    settledLines = 0
   }
 
   private fun save() {
@@ -380,15 +377,13 @@ internal class TerminalText(private val maxChars: Int) {
   }
 
   private fun scrollOut() {
-    lineScratch.setLength(0)
-    rows[0].appendTo(lineScratch, rows[0].count)
-    val line = lineScratch.toString()
-    settled.addLast(line)
-    settledChars += line.length + 1
+    rows[0].appendTo(settled, rows[0].count)
+    settled.append('\n')
     discard(0)
+    settledLines++
     row--
     if (savedRow > 0) savedRow--
-    if (settledChars > maxChars + maxChars / 4) trimSettled(maxChars)
+    if (settled.length > maxChars + maxChars / 4) trimSettled(maxChars)
   }
 
   private fun bound() {
@@ -406,25 +401,17 @@ internal class TerminalText(private val maxChars: Int) {
       dropped = true
       held = rows.sumOf { it.size }
     }
-    if (settledChars + held > maxChars + maxChars / 4) trimSettled(maxChars - held)
+    if (settled.length + held > maxChars + maxChars / 4) trimSettled(maxChars - held)
   }
 
   private fun trimSettled(keep: Int) {
-    if (settledChars <= keep) return
+    if (settled.length <= keep) return
     dropped = true
-    val maxOvershoot = maxChars / 4
-    while (settled.isNotEmpty() && settledChars > keep) {
-      val first = settled.first()
-      val firstLen = first.length + 1
-      val excess = settledChars - keep
-      if (firstLen - 1 > excess + maxOvershoot) {
-        settled[0] = first.substring(excess)
-        settledChars -= excess
-        break
-      }
-      settled.removeFirst()
-      settledChars -= firstLen
-    }
+    val from = settled.length - keep
+    val newline = if (settled[from - 1] == '\n') from - 1 else settled.indexOf("\n", from)
+    val end = if (newline < 0 || newline - from > maxChars / 4) from else newline + 1
+    for (at in 0 until end) if (settled[at] == '\n') settledLines--
+    settled.deleteRange(0, end)
   }
 
   private enum class Parse { Text, Escape, Intermediate, Csi, Str, StrEscape }

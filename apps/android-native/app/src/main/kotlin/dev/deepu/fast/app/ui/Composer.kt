@@ -235,6 +235,9 @@ fun Composer(
           .fillMaxWidth()
           .horizontalSwipe(resting || holdingStop, beforeChildren = true) { if (resting && liveModel.swipe == 0) liveModel.swipe = it }
           .heightIn(min = FastGeometry.composerHeight).glassSurface(GlassStyle.Composer, ComposerRadius).clip(ComposerShape)
+          .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+            if (takesMessages && rewrite?.saving != true) focus.requestFocus()
+          }
           .padding(vertical = 2.dp),
         content = { expanded, measured ->
           if (folded) {

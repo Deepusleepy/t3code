@@ -100,6 +100,10 @@ private class Line private constructor(val cells: IntArray) {
     return copy
   }
 
+  fun markBlank(row: TerminalRow) {
+    cachedRow = row
+  }
+
   fun clear(start: Int, end: Int, background: Int) {
     cachedRow = null
     val from = if (start > 0 && cells[start * STRIDE] and CODE_MASK == 0) start - 1 else start
@@ -166,7 +170,9 @@ private class Screen(var size: TerminalSize, val limit: Int) {
     } else if (start == 0 && end == size.cols && !old!!.reusable(size.cols)) {
       lines[slot] = if (bg == TerminalStyle.DEFAULT) null else Line(size.cols, bg)
     } else {
-      line(row).clear(start, end, bg)
+      val target = line(row)
+      target.clear(start, end, bg)
+      if (start == 0 && end == size.cols && bg == TerminalStyle.DEFAULT) target.markBlank(blank)
     }
   }
 

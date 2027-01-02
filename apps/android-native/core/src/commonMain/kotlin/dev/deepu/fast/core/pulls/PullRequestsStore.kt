@@ -263,6 +263,7 @@ class PullRequestsStore internal constructor(
         }
         if (opened && host.online && (previous[env]?.online != true || previous[env]?.owner != host.owner)) {
           if (!freshness.fresh(env)) load(host)
+          else if (env !in statistics) state.value.sources.find { it.environment == env }?.let { loadStatistics(host.owner, it.page.entries) }
           if (selected != null) loadDetail(selected.ref)
         }
       }
@@ -308,7 +309,10 @@ class PullRequestsStore internal constructor(
   fun open() {
     if (opened || closed) return
     opened = true
-    for (host in hosts.values) if (host.online && host.owner.env !in lists && !freshness.fresh(host.owner.env)) load(host)
+    for (host in hosts.values) if (host.online && host.owner.env !in lists) {
+      if (!freshness.fresh(host.owner.env)) load(host)
+      else if (host.owner.env !in statistics) state.value.sources.find { it.environment == host.owner.env }?.let { loadStatistics(host.owner, it.page.entries) }
+    }
     state.value.selected?.takeUnless { it.writing }?.let {
       if (!details.fresh(it.ref) || it.needsRefresh || it.problems.isNotEmpty()) loadDetail(it.ref)
     }
