@@ -361,7 +361,7 @@ internal fun StreamingBlockView(
       revealed = endLen
       tracker.recordRevealed(blockKey, endLen)
     }
-    tracker.setDraining(blockKey, !streaming && fade.active)
+    tracker.setDraining(blockKey, fade.active)
     tracker.markBlockShown(blockKey)
   }
 
@@ -484,7 +484,7 @@ internal fun StreamingPlainText(
       revealed = endLen
       tracker.recordRevealed(blockKey, endLen)
     }
-    tracker.setDraining(blockKey, !streaming && fade.active)
+    tracker.setDraining(blockKey, fade.active)
     tracker.markBlockShown(blockKey)
   }
 

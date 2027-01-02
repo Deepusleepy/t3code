@@ -101,6 +101,7 @@ abstract class StripDataClassToStringTask : DefaultTask() {
     if (!entryName.startsWith("dev/deepu/fast/")) return bytes
     if (entryName.startsWith("dev/deepu/fast/core/reduce/Rejection")) return bytes
     if (entryName.startsWith("dev/deepu/fast/core/engine/StreamFault")) return bytes
+    if (entryName.startsWith("dev/deepu/fast/core/engine/StreamKey")) return bytes
     if (entryName.startsWith("dev/deepu/fast/core/engine/BaseMismatch")) return bytes
     val reader = ClassReader(bytes)
     val writer = ClassWriter(reader, 0)

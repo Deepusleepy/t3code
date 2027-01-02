@@ -465,6 +465,10 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
             list.scrollToItem((targetIndex - 4).coerceAtLeast(0))
             list.animateScrollToItem(targetIndex, END_OFFSET)
           }
+          val endIdx = lastIndex
+          if (mode == FollowMode.Following && !locating && endIdx >= 0 && list.distanceFromBottomPx() > 0) {
+            list.scrollToItem(endIdx, END_OFFSET)
+          }
           recordCurrentLayoutPosition()
         } finally {
           ownScrollDepth--
