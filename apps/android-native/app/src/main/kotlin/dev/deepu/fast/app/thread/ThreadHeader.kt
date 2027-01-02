@@ -64,11 +64,10 @@ internal fun ThreadHeaderBar(
       }
       circle("Back", Glyphs.ChevronLeft, Alignment.CenterStart, onBack)
       Column(Modifier.padding(horizontal = G.titleReserve / 2).heightIn(min = 48.dp)
-        .semantics { contentDescription = if (expanded) "Close details" else "Open thread details for $title" }
-        .then(pull)
-        .padding(vertical = 1.dp).heightIn(min = G.threadTitleHeight).anchor { anchors?.title = it }
+        .anchor { anchors?.title = it }
         .glassSurface(GlassStyle.Control, 50.dp).clip(CircleShape)
-        .fastClickable(FastPressFeedback.Row, onClick = onDetails)
+        .semantics { contentDescription = if (expanded) "Close details" else "Open thread details for $title" }
+        .then(pull).fastClickable(FastPressFeedback.Row, onClick = onDetails)
         .padding(horizontal = G.threadTitlePadding, vertical = 3.dp),
         Arrangement.spacedBy(1.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
