@@ -2,32 +2,29 @@ package dev.deepu.fast.app.ui
 
 import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.glassSurface
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.MotionDurationScale
 import androidx.lifecycle.Lifecycle
@@ -41,10 +38,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import dev.deepu.fast.app.actions.ForceStopOffer
 import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.settings.SettingDivider
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
@@ -177,31 +179,78 @@ fun StopControl.failed(): Boolean = operation?.canRetry == true
 
 @Composable
 fun RunningSheet(stop: StopControl?, running: List<RunningWork>, threadOf: (RunningWork) -> ThreadRef?, warm: WarmHandles, onOpenThread: (ThreadRef) -> Unit, onStop: (StopControl) -> Unit, onClose: () -> Unit, stopAgent: (RunningWork) -> (() -> Unit)? = { null }) {
-  val shown = running
-  Sheet(onClose) {
+  Sheet(onClose) { dismiss ->
     val theme = Fast.theme
     val colors = theme.colors
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Txt(if (shown.isEmpty() && stop == null) "Nothing is running" else "Running now", theme.type.bodyMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
-      if (stop != null) key(stop.run) { FastButton(if (stop.isUnderWay) "Stopping" else if (stop.leftBehind) "Stop all" else "Stop", ButtonTone.Secondary, onClick = { onStop(stop) }, enabled = !stop.isUnderWay) }
-    }
-    for (work in shown) {
-      key(work.key) {
-        val thread = threadOf(work)
-        Row(
-          Modifier.fillMaxWidth().then(if (thread != null) Modifier.opensThread(thread, warm, onOpenThread) else Modifier).heightIn(min = theme.size.touch),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
-        ) {
-          Icon(work.kind.glyph(), colors.icon, theme.size.icon)
-          Txt(work.label ?: Words.runningKind(work.kind, 1), theme.type.body, colors.foreground, Modifier.weight(1f), maxLines = 2)
-          val since = work.startedAtEpochMs
-          if (work.needsUser) Txt("Needs you", theme.type.footnoteMedium, colors.warningForeground, maxLines = 1)
-          else if (since != null) Txt(Format.elapsed(since, LocalTicker.current.now.value), theme.type.labelTnum, colors.foregroundMuted, maxLines = 1)
-          if (work.kind == RunningKind.Subagent) stopAgent(work)?.let { FastButton("Stop agent", ButtonTone.Secondary, it) }
-          if (thread != null) Icon(Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
+    Row(
+      Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = theme.size.touch),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        Modifier.weight(1f).semantics(mergeDescendants = true) { heading() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Txt(if (running.isEmpty() && stop == null) "Nothing is running" else "Running now",
+          theme.type.secondaryHeader, colors.foreground, Modifier.weight(1f, fill = false), maxLines = 2)
+        if (running.isNotEmpty()) {
+          Txt(running.size.toString(), theme.type.labelTnum, colors.foregroundMuted,
+            Modifier.background(colors.cardAlt, CircleShape).padding(horizontal = 9.dp, vertical = 3.dp), maxLines = 1)
         }
       }
+      if (stop == null) {
+        IconButton(Glyphs.Close, "Close", dismiss, tint = colors.iconMuted)
+      } else key(stop.run) {
+        FastButton(if (stop.isUnderWay) "Stopping" else if (stop.leftBehind) "Stop all" else "Stop",
+          ButtonTone.Secondary, onClick = { onStop(stop) }, enabled = !stop.isUnderWay)
+      }
+    }
+    if (running.isNotEmpty()) {
+      LazyColumn(
+        Modifier.padding(horizontal = 12.dp).padding(top = 8.dp)
+          .clip(theme.radius.cardShape).background(colors.cardAlt),
+      ) {
+        itemsIndexed(running, key = { _, work -> work.key }) { index, work ->
+          if (index > 0) SettingDivider()
+          val thread = threadOf(work)
+          val stopWork = if (work.kind == RunningKind.Subagent) stopAgent(work) else null
+          Row(
+            Modifier.fillMaxWidth()
+              .then(if (thread != null) Modifier.opensThread(thread, warm, onOpenThread) else Modifier)
+              .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+              Txt(work.label?.takeIf { it.isNotBlank() } ?: work.kind.name, theme.type.bodyMedium, colors.foreground, maxLines = 2)
+              WorkMetadata(work)
+            }
+            if (stopWork != null) {
+              Pressable(stopWork, Modifier.size(theme.size.touch).clip(CircleShape), label = "Stop agent") {
+                Box(Modifier.size(36.dp).background(colors.danger, CircleShape), contentAlignment = Alignment.Center) {
+                  Icon(Glyphs.Stop, colors.dangerForeground, 20.dp)
+                }
+              }
+            }
+            if (thread != null) Icon(Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun WorkMetadata(work: RunningWork) {
+  val colors = Fast.colors
+  val tint = if (work.needsUser) colors.warningForeground else colors.foregroundMuted
+  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+    Icon(work.kind.glyph(), tint, 15.dp)
+    Txt(if (work.needsUser) "Needs you" else if (work.label.isNullOrBlank()) "Running" else work.kind.name,
+      Fast.type.label, tint, maxLines = 1)
+    work.startedAtEpochMs?.let { since ->
+      Txt("·  " + Format.elapsed(since, LocalTicker.current.now.value), Fast.type.labelTnum, colors.foregroundMuted, maxLines = 1)
     }
   }
 }
@@ -215,26 +264,22 @@ private fun RunningKind.glyph(): Glyph =
   }
 
 @Composable
-fun Sheet(onClose: () -> Unit, content: @Composable () -> Unit) {
-  val theme = Fast.theme
-  val colors = theme.colors
-  BackHandler(onBack = onClose)
-  Box(Modifier.fillMaxSize().background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).modalBarrier(onClose), contentAlignment = Alignment.BottomCenter) {
-    Column(
-      Modifier
-        .widthIn(max = theme.size.readableMaxWidth)
-        .fillMaxWidth()
-        .modalBarrier()
-        .background(colors.card, theme.radius.cardShape)
-        .border(theme.size.hairline, colors.border, theme.radius.cardShape)
-        .windowInsetsPadding(WindowInsets.navigationBars)
-        .verticalScroll(rememberScrollState())
-        .padding(theme.space.cardPad),
-      verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
-    ) {
-      content()
+fun Sheet(onClose: () -> Unit, content: @Composable (dismiss: () -> Unit) -> Unit) {
+  var visible by remember { mutableStateOf(true) }
+  val close by rememberUpdatedState(onClose)
+  val dismiss = { visible = false }
+  FastSheet(
+    visible, dismiss,
+    Modifier.layout { measurable, constraints ->
+      val maxHeight = (constraints.maxHeight * 0.78f).toInt()
+      val clearance = maxOf(24.dp.roundToPx(), constraints.maxHeight - maxHeight)
+      val sheet = measurable.measure(constraints.offset(vertical = -clearance))
+      layout(sheet.width, sheet.height) { sheet.place(0, 0) }
+    },
+  ) {
+    DisposableEffect(Unit) {
+      onDispose { if (!visible) close() }
     }
+    Column(Modifier.padding(bottom = 16.dp)) { content(dismiss) }
   }
 }
-
-private const val SCRIM_ALPHA = 0.6f

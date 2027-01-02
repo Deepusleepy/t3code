@@ -5,14 +5,18 @@ import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
@@ -22,6 +26,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -411,6 +416,49 @@ class RunControlTest {
     rig.waitFor("Running now")
     compose.onAllNodes(hasText("Check the tablet") and hasClickAction()).onLast().performClick()
     rig.waitFor("Keep drafts")
+  }
+
+  @Test
+  @Config(qualifiers = "w320dp-h640dp-xhdpi")
+  fun runningAgentsOnCompactPhone() = checkRunningAgents(20, dark = true)
+
+  @Test
+  @Config(qualifiers = "w412dp-h892dp-xhdpi")
+  fun runningAgentsOnWidePhone() = checkRunningAgents(25, dark = false)
+
+  private fun checkRunningAgents(count: Int, dark: Boolean) {
+    open(dark)
+    val density = compose.activity.resources.displayMetrics.density
+    val window = compose.activity.window.decorView
+    compose.runOnUiThread {
+      val bars = WindowInsetsCompat.Type.statusBars()
+      val insets = WindowInsetsCompat.Builder().setInsets(bars, Insets.of(0, (44 * density).toInt(), 0, 0)).setVisible(bars, true).build()
+      ViewCompat.dispatchApplyWindowInsets(compose.activity.findViewById<View>(android.R.id.content), insets)
+    }
+    fun label(index: Int) = "Agent $index: Check scrolling on a long conversation"
+    rig.world.work(thread)
+    for (index in 1..count) rig.world.subagent(thread, label(index), child = "child-$index")
+    rig.waitFor("$count subagents")
+    compose.onNode(hasText("$count subagents") and hasClickAction()).performClick()
+    rig.waitFor("Running now")
+    val sheet = SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)
+    val bounds = compose.onNode(sheet).fetchSemanticsNode().boundsInWindow
+    assertTrue(bounds.top >= (44 + 24) * density)
+    assertTrue(bounds.height <= window.height * 0.78f)
+    val header = compose.onNodeWithText("Running now")
+    val top = header.fetchSemanticsNode().boundsInWindow.top
+    val inside = hasAnyAncestor(sheet)
+    val title = compose.onNode(hasText(label(1)) and inside, useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+    assertTrue(title.width >= window.width * 0.60f)
+    val stops = compose.onAllNodes(hasContentDescription("Stop agent") and inside).fetchSemanticsNodes()
+    assertTrue(stops.size in 1 until count)
+    assertTrue(stops.first().boundsInWindow.width / density in 44f..48f)
+    if (folder != null) picture("running-$count-$dark")
+    compose.onNode(hasScrollToIndexAction() and inside).performScrollToIndex(count - 1)
+    compose.onNode(hasText(label(count)) and inside).assertIsDisplayed()
+    assertEquals(top, header.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.top)
+    compose.onNode(hasContentDescription("Close") and inside).performClick()
+    header.assertDoesNotExist()
   }
 
   @Test
