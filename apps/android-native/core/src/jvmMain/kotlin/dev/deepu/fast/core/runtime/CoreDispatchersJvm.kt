@@ -14,10 +14,18 @@ private val cacheEncoder = Executors.newSingleThreadExecutor { task ->
 }.asCoroutineDispatcher()
 
 /** The one set of dispatchers for the whole process, shared by every engine. */
-fun CoreDispatchers.Companion.production(): CoreDispatchers =
-  CoreDispatchers(
-    engine = EngineDispatchers(Dispatchers.Default.limitedParallelism(1), Dispatchers.Default.limitedParallelism(2), Dispatchers.Default.limitedParallelism(1)).apply { encode = cacheEncoder },
+fun CoreDispatchers.Companion.production(): CoreDispatchers {
+  val background = Dispatchers.Default.limitedParallelism(2)
+  return CoreDispatchers(
+    engine = EngineDispatchers(
+      engine = Dispatchers.Default.limitedParallelism(2),
+      owners = Dispatchers.Default.limitedParallelism(2),
+      decode = Dispatchers.Default.limitedParallelism(2),
+      background = background,
+    ).apply { encode = cacheEncoder },
     storage = StorageDispatchers(Dispatchers.IO.limitedParallelism(1), Dispatchers.IO.limitedParallelism(1), Dispatchers.IO.limitedParallelism(1)),
     registry = Dispatchers.Default.limitedParallelism(1),
     files = Dispatchers.Default.limitedParallelism(2),
+    background = background,
   )
+}

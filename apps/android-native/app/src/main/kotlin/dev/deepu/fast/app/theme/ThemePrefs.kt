@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -41,6 +42,8 @@ internal open class DevicePrefs<T>(
 ) {
   private val io = Dispatchers.IO.limitedParallelism(1)
   private val current = MutableStateFlow(default)
+  private val saves = Channel<T>(Channel.CONFLATED)
+  private var writerStarted = false
   private var pending: MutableList<(T) -> T>? = mutableListOf()
   private var storage: SharedPreferences? = null
   val state = current.asStateFlow()
@@ -54,22 +57,28 @@ internal open class DevicePrefs<T>(
     synchronized(this@DevicePrefs) {
       val changes = checkNotNull(pending)
       pending = null
-      current.value = changes.fold(saved) { value, change -> change(value) }
-      if (changes.isNotEmpty()) save()
+      val resolved = changes.fold(saved) { value, change -> change(value) }
+      current.value = resolved
+      if (changes.isNotEmpty()) save(resolved)
     }
   }
 
   @Synchronized
   open fun update(change: (T) -> T) {
-    current.value = change(current.value)
+    val next = change(current.value)
+    current.value = next
     val queue = pending
-    if (queue != null) queue.add(change) else save()
+    if (queue != null) queue.add(change) else save(next)
   }
 
-  private fun save() {
-    val value = current.value
+  private fun save(value: T) {
+    saves.trySend(value)
+    if (writerStarted) return
+    writerStarted = true
     scope.launch(io) {
-      if (value == current.value) preferenceOrNull { storage?.edit()?.apply { write(value) }?.commit() }
+      for (latest in saves) {
+        preferenceOrNull { storage?.edit()?.apply { write(latest) }?.commit() }
+      }
     }
   }
 }
@@ -85,7 +94,10 @@ internal class DevicePreferences private constructor(private val app: Context) {
   val experiments by lazy { ExperimentalPrefs(app, scope, firstFrame) }
 
   init {
-    scope.launch { notifications.value = preferenceOrNull { NotificationPrefs(app) } }
+    scope.launch {
+      firstFrame?.await()
+      notifications.value = preferenceOrNull { NotificationPrefs(app) }
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) scope.launch {
       appearance.restoration.join()
       val manager = preferenceOrNull { app.getSystemService(UiModeManager::class.java) } ?: return@launch

@@ -57,13 +57,14 @@ internal class UserStartup(
   val registrations: List<Registration>,
   val staged: List<CredentialRef>,
   val operations: Map<EnvironmentId, List<StoredOperation>>,
-  val facts: Map<EnvironmentId, String>,
+  val hasFacts: Set<EnvironmentId>,
   val configCaches: Map<EnvironmentId, String>,
   val launchDrafts: List<StoredLaunchDraft>,
   val launchLast: StoredLaunchLast?,
   val threadActions: List<Blob>,
   val queuedEdits: Map<ThreadRef, QueuedEdit>,
   val queuesFollowUps: Boolean,
+  val hasConnectSelections: Boolean = false,
 )
 
 /**
@@ -261,6 +262,19 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         Migration(14, listOf("ALTER TABLE launch_drafts ADD COLUMN base TEXT")),
         Migration(15, listOf("CREATE TABLE queued_edits(env TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, text TEXT NOT NULL, dropped TEXT NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID")),
         Migration(16, listOf("ALTER TABLE launch_drafts ADD COLUMN options TEXT", "ALTER TABLE launch_last ADD COLUMN options TEXT")),
+        Migration(
+          17,
+          listOf(
+            "CREATE INDEX IF NOT EXISTS outbox_env_msg ON outbox(env, message_id) WHERE message_id IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS images_sent_age ON images(created_at DESC, ord DESC) WHERE kind = 2",
+            "CREATE INDEX IF NOT EXISTS images_env ON images(env) WHERE env IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS images_upload_env ON images(upload_env) WHERE upload_env IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS kept_actions_env ON kept_actions(env)",
+            "CREATE INDEX IF NOT EXISTS launch_drafts_touched ON launch_drafts(touched_at, id)",
+            "CREATE INDEX IF NOT EXISTS launch_drafts_env ON launch_drafts(env) WHERE env IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS launch_shares_at ON launch_shares(at)",
+          ),
+        ),
       )
 
     private fun resumePrefix(env: EnvironmentId) = "resume:${env.value.length}:${env.value}:"
@@ -352,10 +366,14 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       val sql = Sql(driver.open(path))
       try {
         sql.queryOne("PRAGMA busy_timeout=5000") {}
+        sql.script("PRAGMA cache_size=-512")
         sql.script("PRAGMA synchronous=FULL")
-        sql.queryOne("PRAGMA journal_size_limit=${CacheStore.WAL_KEPT_BYTES}") {}
+        sql.queryOne("PRAGMA wal_autocheckpoint=64") {}
+        sql.queryOne("PRAGMA journal_size_limit=524288") {}
         val version = sql.queryOne("PRAGMA user_version") { it.getLong(0).toInt() } ?: 0
-        sql.queryOne("PRAGMA journal_mode=WAL") {}
+        if (sql.queryOne("PRAGMA journal_mode") { it.getText(0) }?.equals("wal", ignoreCase = true) != true) {
+          sql.queryOne("PRAGMA journal_mode=WAL") {}
+        }
         sql.migrate(migrations, version)
         return sql
       } catch (failure: Throwable) {
@@ -411,12 +429,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun readStartup(): UserStartup {
     val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
-    val hosts = sql.queryWhole("$REGISTRATION_COLUMNS, facts, config_cache", "$LONG_IN_REGISTRATION, facts, config_cache", "registrations ORDER BY added_at, env") { Triple(registration(it), it.text(10), it.text(11)) }
+    val hosts = sql.queryWhole("$REGISTRATION_COLUMNS, facts IS NOT NULL, config_cache", "$LONG_IN_REGISTRATION, config_cache", "registrations ORDER BY added_at, env") { Triple(registration(it), it.getLong(10) != 0L, it.text(11)) }
     val registrations = hosts.map { it.first }
-    for (host in registrations) {
-      if (!host.connectOnly) continue
-      val key = resumeKey(host.owner.env, host.credential.key)
-      if (key !in meta) sql.exec("INSERT OR IGNORE INTO meta(key, value) VALUES (?, 0)", key)
+    val missingResumes = registrations.mapNotNull { host ->
+      if (!host.connectOnly) null else resumeKey(host.owner.env, host.credential.key).takeIf { it !in meta }
+    }
+    if (missingResumes.isNotEmpty()) {
+      sql.transaction {
+        for (key in missingResumes) exec("INSERT OR IGNORE INTO meta(key, value) VALUES (?, 0)", key)
+      }
     }
     registered.store(registrations)
     val operations = sql.queryWhole(OPERATION_COLUMNS, LONG_IN_OPERATION, "outbox WHERE typeof(env) = 'text' ORDER BY seq", row = ::operation).groupBy { it.env }
@@ -426,13 +447,14 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       registrations = registrations,
       staged = sql.stagedRefs(),
       operations = registrations.associate { it.owner.env to operations[it.owner.env].orEmpty() },
-      facts = hosts.mapNotNull { (host, facts) -> facts?.let { host.owner.env to it } }.toMap(),
+      hasFacts = hosts.mapNotNullTo(HashSet()) { (host, present) -> host.owner.env.takeIf { present } },
       configCaches = hosts.mapNotNull { (host, _, cache) -> cache?.let { host.owner.env to it } }.toMap(),
       launchDrafts = sql.launchDrafts(),
       launchLast = sql.queryOne("SELECT env, project, scratch, instance, model, options FROM launch_last") { StoredLaunchLast(it.text(0), it.text(1), it.getLong(2) != 0L, it.text(3), it.text(4), it.text(5)) },
       threadActions = sql.queryWhole("action", "action", "kept_actions ORDER BY seq") { Blob.adopt(it.getBlob(0)) },
       queuedEdits = sql.queuedEdits("typeof(env) = 'text'"),
       queuesFollowUps = QUEUES_FOLLOW_UPS in meta,
+      hasConnectSelections = missingResumes.isNotEmpty() || meta.keys.any { it.startsWith("resume:") },
     )
   }
 
@@ -564,7 +586,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   }
 
   private fun Sql.removeSelection(env: EnvironmentId) {
-    exec("DELETE FROM meta WHERE instr(key, ?) = 1", resumePrefix(env))
+    val prefix = resumePrefix(env)
+    exec("DELETE FROM meta WHERE key >= ? AND key < ?", prefix, prefix.dropLast(1) + ';')
   }
 
   internal suspend fun suspendConnect(owner: Owner, launches: List<StoredLaunchDraft>) = changingRegistrations {

@@ -228,9 +228,12 @@ class UserStoreTest {
       storage.user.saveLaunchDraft(StoredLaunchDraft(text.take(5), null, null, false, null, null, null, null, null, null, text, "t", "c", "m", text, needsHost = false, tried = false, thrown = false, touchedAtMs = 1))
     }
     storage.close()
-    val startup = UserStore.open(CountingDriver(), temp.paths.user, StandardTestDispatcher(testScheduler)).also { it.first.close() }.second
+    val (openedUser, startup) = UserStore.open(CountingDriver(), temp.paths.user, StandardTestDispatcher(testScheduler))
+    val storedFacts = openedUser.facts(env)
+    openedUser.close()
     assertEquals(setOf("short" to "short", long to long), startup.launchDrafts.map { it.text to it.sent }.toSet())
-    assertEquals(listOf(long, long), listOf(startup.facts[env], startup.configCaches[env]))
+    assertTrue(env in startup.hasFacts)
+    assertEquals(listOf(long, long), listOf(storedFacts, startup.configCaches[env]))
     assertEquals(Blob.adopt(long.encodeToByteArray()), startup.threadActions.single())
   }
 

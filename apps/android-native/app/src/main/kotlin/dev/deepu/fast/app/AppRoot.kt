@@ -115,6 +115,7 @@ import dev.deepu.fast.app.ui.ScreenStack
 import dev.deepu.fast.app.ui.PageBackdrop
 import dev.deepu.fast.app.usage.UsageTab
 import dev.deepu.fast.core.runtime.connectSelections
+import dev.deepu.fast.core.runtime.startupHasConnectSelections
 import dev.deepu.fast.app.home.rememberHomePrefs
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.unsupported.UnsupportedScreen
@@ -229,11 +230,21 @@ private fun RootContent(
       return
     }
   }
+  var failed by remember(core) { mutableStateOf(false) }
   var restoringConnect by remember(core) {
-    mutableStateOf(if (core.environments.value.isEmpty()) null else false)
+    mutableStateOf(
+      if (core.environments.value.isNotEmpty()) false
+      else try {
+        core.startupHasConnectSelections()
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        failed = true
+        null
+      }
+    )
   }
   if (restoringConnect == null) {
-    var failed by remember(core) { mutableStateOf(false) }
     if (failed) {
       Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
         EmptyState("Could not read saved connections", "Check local storage and try again.", Modifier.align(Alignment.Center)) {
@@ -242,7 +253,7 @@ private fun RootContent(
       }
     } else LaunchedEffect(core) {
       try {
-        restoringConnect = withContext(Dispatchers.IO) { core.connectSelections().isNotEmpty() }
+        restoringConnect = core.startupHasConnectSelections() ?: withContext(Dispatchers.IO) { core.connectSelections().isNotEmpty() }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {

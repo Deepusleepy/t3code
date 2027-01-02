@@ -14,7 +14,12 @@ import kotlin.random.Random
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 
-class EngineDispatchers(val engine: CoroutineDispatcher, val owners: CoroutineDispatcher, val decode: CoroutineDispatcher) {
+class EngineDispatchers(
+  val engine: CoroutineDispatcher,
+  val owners: CoroutineDispatcher,
+  val decode: CoroutineDispatcher,
+  val background: CoroutineDispatcher = decode,
+) {
   internal var encode: CoroutineDispatcher = decode
 }
 
@@ -174,5 +179,6 @@ internal class EngineParts(
 ) {
   val encodeScope = CoroutineScope(scope.coroutineContext + dispatchers.encode)
   val decodeScope = CoroutineScope(scope.coroutineContext + dispatchers.decode)
+  val backgroundDecodeScope = CoroutineScope(scope.coroutineContext + dispatchers.background)
   val visitMarks = VisitMarks()
 }

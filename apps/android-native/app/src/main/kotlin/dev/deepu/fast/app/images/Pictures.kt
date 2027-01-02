@@ -1,6 +1,7 @@
 package dev.deepu.fast.app.images
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.util.LruCache
@@ -18,6 +19,9 @@ import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -43,14 +47,23 @@ class Pictures internal constructor(
 ) {
   private val prep = lazy(createPrep)
   private val decoding by lazy { dispatcher ?: Dispatchers.IO.limitedParallelism(2) }
+  private val decodingScope by lazy { CoroutineScope(SupervisorJob() + decoding) }
   private val telling by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+  private val thumbDir by lazy { File(context.applicationContext.cacheDir, "thumbs") }
+  private val inFlightLock = Any()
+  private val inFlight = HashMap<String, CompletableDeferred<ImageBitmap?>>()
   private val cache: Lazy<LruCache<String, ImageBitmap>>
 
   init {
     cache = lazyCache(memoryBytes) {
       var shown = emptySet<EnvironmentId>()
       core.environments.map { list -> list.mapTo(HashSet()) { it.id } }.distinctUntilChanged().collect { live ->
-        if (live.isEmpty()) trim() else (shown - live).forEach { gone -> dropHost(gone) }
+        if (live.isEmpty()) {
+          trim(all = true)
+          if (shown.isNotEmpty()) clearDiskThumbs(null)
+        } else {
+          (shown - live).forEach { gone -> dropHost(gone) }
+        }
         shown = live
       }
     }
@@ -83,10 +96,40 @@ class Pictures internal constructor(
   suspend fun thumb(key: String, path: String, edge: Int): ImageBitmap? {
     firstFrame?.await()
     memory.get(key)?.let { return it }
-    val seen = evictions
-    val decoded = decode(path, edge) ?: return null
-    if (seen == evictions) memory.put(key, decoded)
-    return decoded
+    val job: CompletableDeferred<ImageBitmap?>
+    val start: Boolean
+    synchronized(inFlightLock) {
+      memory.get(key)?.let { return it }
+      val existing = inFlight[key]
+      if (existing != null) {
+        job = existing
+        start = false
+      } else {
+        job = CompletableDeferred()
+        inFlight[key] = job
+        start = true
+      }
+    }
+    if (start) {
+      val seen = evictions
+      decodingScope.launch {
+        try {
+          val decoded = decodeThumb(key, path, edge)
+          if (decoded != null && seen == evictions) memory.put(key, decoded)
+          job.complete(decoded)
+        } catch (cancelled: CancellationException) {
+          job.complete(null)
+          throw cancelled
+        } catch (_: Throwable) {
+          job.complete(null)
+        } finally {
+          synchronized(inFlightLock) {
+            if (inFlight[key] === job) inFlight.remove(key)
+          }
+        }
+      }
+    }
+    return job.await()
   }
 
   fun rename(key: String, picture: ImageBitmap) {
@@ -146,27 +189,106 @@ class Pictures internal constructor(
     intakeWords(intake)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
   }
 
-  fun trim() {
-    evictions++
-    if (cache.isInitialized()) memory.evictAll()
+  fun trim(all: Boolean = true) {
+    if (all) {
+      evictions++
+      if (cache.isInitialized()) memory.evictAll()
+    } else if (cache.isInitialized()) {
+      memory.trimToSize(memory.maxSize() / 2)
+    }
   }
 
   private fun dropHost(environment: EnvironmentId) {
     evictions++
     val prefix = hostPrefix(environment)
     for (key in memory.snapshot().keys) if (key.startsWith(prefix)) memory.remove(key)
+    clearDiskThumbs(envThumbPrefix(environment.value))
+  }
+
+  private suspend fun decodeThumb(key: String, path: String, edge: Int): ImageBitmap? =
+    withContext(decoding) {
+      val source = File(path)
+      val hostEnv = if (key.startsWith("host/")) key.removePrefix("host/").substringBefore('/', "") else ""
+      val useDiskCache = hostEnv.isNotEmpty() && !path.endsWith(".thumb") && edge <= ImagePrep.THUMB_EDGE && source.length() > DISK_THUMB_MIN_BYTES
+      if (!useDiskCache) return@withContext decodeNow(source, edge)
+      val cached = diskThumbFile(hostEnv, source, edge)
+      if (cached.isFile && cached.length() > 0) {
+        cached.setLastModified(System.currentTimeMillis())
+        decodeNow(cached, edge)?.let { return@withContext it }
+        cached.delete()
+      }
+      val bitmap = try {
+        ImagePrep.decode(ImageDecoder.createSource(source), edge, ImageDecoder.ALLOCATOR_SOFTWARE)
+      } catch (_: IOException) {
+        return@withContext null
+      } catch (_: RuntimeException) {
+        return@withContext null
+      }
+      saveDiskThumb(bitmap, cached)
+      bitmap.prepareToDraw()
+      bitmap.asImageBitmap()
+    }
+
+  private fun decodeNow(file: File, edge: Int): ImageBitmap? =
+    try {
+      ImagePrep.decode(ImageDecoder.createSource(file), edge, ImageDecoder.ALLOCATOR_DEFAULT).asImageBitmap()
+    } catch (_: IOException) {
+      null
+    } catch (_: RuntimeException) {
+      null
+    }
+
+  private fun diskThumbFile(env: String, source: File, edge: Int): File {
+    val tag = sha256Hex("${source.path}:$edge:${source.length()}:${source.lastModified()}")
+    return File(thumbDir, "${envThumbPrefix(env)}$tag.thumb")
+  }
+
+  private fun saveDiskThumb(bitmap: Bitmap, target: File) {
+    runCatching {
+      thumbDir.mkdirs()
+      val part = File(target.parentFile, target.name + ".part")
+      val format = if (bitmap.hasAlpha()) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
+      part.outputStream().use { bitmap.compress(format, DISK_THUMB_QUALITY, it) }
+      if (!part.renameTo(target)) part.delete()
+      pruneDiskThumbs()
+    }
+  }
+
+  private fun pruneDiskThumbs() {
+    val files = thumbDir.listFiles()?.filter { it.isFile && it.name.endsWith(".thumb") } ?: return
+    var total = files.sumOf { it.length() }
+    if (total <= MAX_DISK_THUMB_BYTES) return
+    for (file in files.sortedBy { it.lastModified() }) {
+      val size = file.length()
+      if (file.delete()) total -= size
+      if (total <= MAX_DISK_THUMB_BYTES) break
+    }
+  }
+
+  private fun clearDiskThumbs(prefix: String?) {
+    decodingScope.launch {
+      runCatching {
+        val files = thumbDir.listFiles() ?: return@runCatching
+        for (file in files) {
+          if (prefix == null || file.name.startsWith(prefix)) file.delete()
+        }
+      }
+    }
   }
 
   private suspend fun decode(path: String, edge: Int): ImageBitmap? =
-    withContext(decoding) {
-      try {
-        ImagePrep.decode(ImageDecoder.createSource(File(path)), edge, ImageDecoder.ALLOCATOR_DEFAULT).asImageBitmap()
-      } catch (failure: IOException) {
-        null
-      } catch (failure: RuntimeException) {
-        null
-      }
-    }
+    withContext(decoding) { decodeNow(File(path), edge) }
+
+  private companion object {
+    const val DISK_THUMB_MIN_BYTES = 32 * 1024L
+    const val DISK_THUMB_QUALITY = 85
+    const val MAX_DISK_THUMB_BYTES = 16L * 1024 * 1024
+
+    fun envThumbPrefix(env: String): String = sha256Hex(env).take(12) + "_"
+
+    fun sha256Hex(input: String): String =
+      MessageDigest.getInstance("SHA-256").digest(input.toByteArray()).joinToString("") { "%02x".format(it) }
+  }
 }
 
 /** The cache key of the host's image [attachmentId] on [environment]. Forgetting a host drops every key it starts. */

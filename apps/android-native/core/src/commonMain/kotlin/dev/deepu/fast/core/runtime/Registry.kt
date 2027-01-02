@@ -226,9 +226,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val ahead = AheadLane(platform.elapsedMs, platform.ahead, platform.receivedBytes)
   private val hosts = MutableStateFlow(Hosts(0, emptyMap()))
   private val startups = MutableStateFlow<Startup>(Startup.Loading)
+  private val startupConnectSelections = AtomicReference<Boolean?>(null)
   private var inbox = Inbox.empty()
   private val lists = MutableStateFlow(inbox.model)
   private val listNews = Channel<Unit>(Channel.CONFLATED)
+  @Volatile private var nextWakeAtMs = Long.MAX_VALUE
   private val pagingRequested = AtomicBoolean(false)
   @Volatile private var settledWanted = 0
   private val models = MutableStateFlow<List<EnvironmentModel>>(emptyList())
@@ -277,7 +279,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     object : StateFlow<ThreadListModel> {
       override val value: ThreadListModel
         get() {
-          listNews.trySend(Unit)
+          val wakeAt = nextWakeAtMs
+          if (wakeAt != Long.MAX_VALUE && platform.nowMs() >= wakeAt) listNews.trySend(Unit)
           return lists.value
         }
 
@@ -317,13 +320,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       }
       monitor.restore = { env ->
         val engine = hosts.value.byEnv[env]?.engine
-        withContext(platform.dispatchers.engine.decode) { engine?.cachedUsage(range) }
+        withContext(platform.dispatchers.background) { engine?.cachedUsage(range) }
       }
       if (usage.compareAndSet(held, range to monitor)) {
         monitor.observer = scope.launch {
           monitor.setForeground(latch.load().inFront)
           hosts.flatMapLatest { current ->
-            val changes = current.byEnv.values.mapNotNull { it.engine?.shell }
+            val changes = current.byEnv.values.mapNotNull { host ->
+              host.engine?.shell?.map { it.confirmedSession }?.distinctUntilChanged()
+            }
             if (changes.isEmpty()) flowOf(emptyMap())
             else combine(changes) {
               current.byEnv.mapValues { (_, host) -> host.engine?.shell?.value?.confirmedSession }
@@ -338,7 +343,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun tools(environment: EnvironmentId): HostTools {
     val host = hosts.value.byEnv[environment]
-    return HostTools(environment, host, scope, platform.dispatchers.engine.decode, platform.newId, factsByEnv) {
+    return HostTools(environment, host, scope, platform.dispatchers.background, platform.newId, factsByEnv) {
       latch.load().inFront && hosts.value.byEnv[environment] === host
     }
   }
@@ -367,7 +372,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     scope.launch {
       var prior = emptySet<HostSnapshots>()
       hosts.flatMapLatest { current ->
-        val changes = current.byEnv.values.mapNotNull { it.engine?.shell }
+        val changes = current.byEnv.values.mapNotNull { host ->
+          host.engine?.shell?.map { it.confirmedSession != null }?.distinctUntilChanged()
+        }
         if (changes.isEmpty()) flowOf(emptySet())
         else combine(changes) {
           current.byEnv.values.mapNotNull { host ->
@@ -376,7 +383,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           }.toSet()
         }.distinctUntilChanged()
       }.collect { active ->
-        val worker = CoroutineScope(scope.coroutineContext + platform.dispatchers.engine.decode)
+        val worker = CoroutineScope(scope.coroutineContext + platform.dispatchers.background)
         for (snapshot in active - prior) warm(snapshot, worker, permits)
         prior = active
       }
@@ -412,6 +419,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val byEnv = hosts.value.byEnv
     val current = byEnv.values.mapNotNull { it.engine?.hostThreads }
     inbox = inbox.next(current, platform.nowMs())
+    nextWakeAtMs = inbox.nextWakeAtMs ?: Long.MAX_VALUE
     lists.value = inbox.model
     if (!pagingRequested.exchange(false) && lists.subscriptionCount.value == 0) return
     for (host in current) if (host.countsUnsure) byEnv[host.env]?.engine?.recountOlderSettled()
@@ -452,6 +460,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       held.drafts.flushAll()
       held.edits.flush()
       held.launcherOrNull()?.flush()
+      held.storage.cache.flushSoon()
     }
   }
 
@@ -484,6 +493,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     for (host in hosts.value.byEnv.values) {
       host.engine?.trimMemory(pressure)
       host.bodies?.forgetHeld()
+      if (pressure == MemoryPressure.Low) {
+        host.details.value = emptyMap()
+        host.resources.value = null
+        host.usage.value = null
+        scope.launch { host.configReads.invalidate() }
+      }
     }
   }
 
@@ -539,7 +554,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       host.port?.let { port ->
         host.bodies {
           val streams = factsByEnv.map { it[env]?.takeIf(HostFacts::live)?.abilities?.commandOutputStreaming }
-          ItemBodies(port, scope, platform.dispatchers.engine.decode, streams)
+          ItemBodies(port, scope, platform.dispatchers.background, streams)
         }
       }
     return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, held.images, { factsByEnv.value[env]?.abilities?.attachments == true }, bodies, held.edits, engine.receipts)
@@ -694,7 +709,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val storesScope = CoroutineScope(scope.coroutineContext + storesJob)
     val storage =
       try {
-        Storage.open(platform.driver, platform.paths, platform.files, vault, platform.dispatchers.storage, storesScope, platform.newId)
+        Storage.open(platform.driver, platform.paths, platform.files, vault, platform.dispatchers.storage, storesScope, platform.newId, platform.cacheBudget)
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Throwable) {
@@ -704,6 +719,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         return
       }
     val stored = storage.takeStartup()
+    startupConnectSelections.store(stored.hasConnectSelections)
     val launches = stored.launchDrafts
     val lastLaunch = stored.launchLast
     val kept = stored.threadActions.mapNotNull { blob -> guarded { KeptActions.decode(blob) } }
@@ -723,7 +739,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val installed =
       stored.registrations.map { registration ->
         val env = registration.owner.env
-        scope.async { install(registration, storage, feed, stored.operations[env], stored.configCaches[env], env in stored.facts) }
+        scope.async { install(registration, storage, feed, stored.operations[env], stored.configCaches[env], env in stored.hasFacts) }
       }.awaitAll()
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
@@ -732,7 +748,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (launches.isNotEmpty()) stores.load()?.launcher
     startups.value = Startup.Ready
     startObserving()
-    for (host in installed) begin(host, storage, stored.facts, firstFrame)
+    for (host in installed) begin(host, storage, firstFrame = firstFrame)
     for (env in kept.mapTo(LinkedHashSet()) { it.ref.environmentId }) threadActions.value.resume(env)
     storesScope.launch {
       warm.join()
@@ -969,6 +985,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   private suspend fun wiped() {
+    startups.value = Startup.Loading
+    startupConnectSelections.store(null)
     try {
       val held = stores.exchange(null)
       if (held == null) {
@@ -1052,6 +1070,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       platform.onError(failure)
       null
     }
+
+  internal fun startupHasConnectSelections(): Boolean? = startupConnectSelections.load()
 
   internal suspend fun selections() = guarded { withUser { it.connectSelections() } }.orEmpty()
 
@@ -1160,7 +1180,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         host.engine.permissions.allows("orchestration:read")
       check(valid())
       checkNotNull(host.routes).diff(request).also { check(valid()) }
-    }, platform.dispatchers.engine.decode)
+    }, platform.dispatchers.background)
 
   override fun terminals(environment: EnvironmentId) = port(environment)?.sessions?.let { TerminalHost(it) }
 

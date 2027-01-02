@@ -18,6 +18,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.deepu.fast.app.FastApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -86,11 +89,14 @@ val LocalGlass = compositionLocalOf { GlassEnvironment.Default }
 fun rememberGlassEnvironment(enabled: Boolean, reducedTransparency: Boolean = false): GlassEnvironment {
   if (!enabled) return GlassEnvironment.Default
   if (reducedTransparency || Build.VERSION.SDK_INT < 31) return GlassEnvironment.Frosted
-  val context = LocalContext.current
-  val environment = remember(context) { GlassEnvironment(GlassTier.Tier1Frosted) }
-  LaunchedEffect(environment) {
-    (context.applicationContext as? FastApp)?.firstFrame?.await()
-    withContext(Dispatchers.IO) { context.observeGlassConditions(environment) }
+  val appContext = LocalContext.current.applicationContext
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  val environment = remember(appContext) { GlassEnvironment(GlassTier.Tier1Frosted) }
+  LaunchedEffect(environment, lifecycle) {
+    (appContext as? FastApp)?.firstFrame?.await()
+    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      withContext(Dispatchers.IO) { appContext.observeGlassConditions(environment) }
+    }
   }
   return environment
 }

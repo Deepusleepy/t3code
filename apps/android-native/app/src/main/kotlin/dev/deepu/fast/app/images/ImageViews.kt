@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalWithComputedDefaultOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -56,7 +57,11 @@ import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.present.AttachmentChip
 import kotlin.math.max
 
-val LocalPictures = staticCompositionLocalOf<Pictures?> { null }
+internal val LocalPicturesFactory = staticCompositionLocalOf<(() -> Pictures)?> { null }
+
+val LocalPictures = compositionLocalWithComputedDefaultOf<Pictures?> {
+  LocalPicturesFactory.currentValue?.invoke()
+}
 
 /** The host the shown thread lives on, so a message's images can be found. */
 val LocalImageHost = staticCompositionLocalOf<EnvironmentId?> { null }
