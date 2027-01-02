@@ -30,7 +30,6 @@ import dev.deepu.fast.core.present.*
 private val singleRow = RoundedCornerShape(G.groupRadius)
 private val firstRow = RoundedCornerShape(topStart = G.groupRadius, topEnd = G.groupRadius)
 private val lastRow = RoundedCornerShape(bottomStart = G.groupRadius, bottomEnd = G.groupRadius)
-private val middleRow = RoundedCornerShape(0.dp)
 private val projectShape = RoundedCornerShape(G.projectIconRadius)
 
 internal class ChatStyles(type: FastType) {
@@ -43,6 +42,7 @@ internal class ChatStyles(type: FastType) {
 internal val LocalChatStyles = staticCompositionLocalOf<ChatStyles> { error("Missing chat styles") }
 
 @Composable
+@NonRestartableComposable
 internal fun SectionHeading(title: String, count: Int, first: Boolean = false, modifier: Modifier = Modifier, action: @Composable () -> Unit = {}) {
   Row(modifier.fillMaxWidth().padding(horizontal = 32.dp).padding(top = if (first) 0.dp else 10.dp)
     .heightIn(min = 35.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
@@ -59,10 +59,10 @@ internal fun Modifier.groupRow(first: Boolean, last: Boolean, divider: Dp = 46.d
     first && last -> singleRow
     first -> firstRow
     last -> lastRow
-    else -> middleRow
+    else -> null
   }
   val line = Fast.colors.separator
-  return padding(horizontal = G.rootInset).clip(shape).background(Fast.colors.chatCard).drawWithCache {
+  return padding(horizontal = G.rootInset).then(if (shape != null) Modifier.clip(shape) else Modifier).background(Fast.colors.chatCard).drawWithCache {
     val width = 0.65.dp.roundToPx().coerceAtLeast(1).toFloat()
     onDrawBehind {
       if (!first) drawLine(line, Offset(divider.toPx(), width / 2), Offset(size.width, width / 2), width)
@@ -115,13 +115,14 @@ internal fun ChatRowContent(
     val branch = remember(row.branch, row.worktreePath) {
       listOfNotNull(row.branch, row.worktreePath?.substringAfterLast('/')).distinct().joinToString(" · ").ifBlank { null }
     }
-    Column(modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = G.rowPaddingHorizontal, vertical = G.rowPaddingVertical)
-      .then(if (row.pending) Modifier.alpha(PENDING_ALPHA) else Modifier), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-      var drawn = false
-      for (index in 0..2) {
+    val visibleLines = remember(
+      personalization.lines, showComputer, computer, showProvider, driver,
+      row.projectTitle, pull, issues, branch, row.runningSubagentCount,
+    ) {
+      List(3) { index ->
         val fields = personalization.lines[index]
-        if (fields.isEmpty()) continue
-        val visible = fields.filter {
+        if (fields.isEmpty()) emptyList()
+        else fields.filter {
           when (it) {
             RowField.Environment -> showComputer && !computer.isNullOrBlank()
             RowField.Agent -> showProvider && driver != null
@@ -133,6 +134,14 @@ internal fun ChatRowContent(
             else -> true
           }
         }
+      }
+    }
+    Column(modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = G.rowPaddingHorizontal, vertical = G.rowPaddingVertical)
+      .then(if (row.pending) Modifier.alpha(PENDING_ALPHA) else Modifier), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      var drawn = false
+      for (index in 0..2) {
+        if (personalization.lines[index].isEmpty()) continue
+        val visible = visibleLines[index]
         val hasContent = visible.any { it != RowField.Spacer }
         if (!hasContent && !personalization.sameHeight) continue
         Row(Modifier.fillMaxWidth().heightIn(min = 22.dp), verticalAlignment = Alignment.CenterVertically,
@@ -140,9 +149,7 @@ internal fun ChatRowContent(
           if (!drawn && hasContent && row.unread) Dot(colors.primaryText, 7.dp, Modifier.semantics { contentDescription = "Unread" })
           for (field in visible) when (field) {
             RowField.Title -> Txt(row.displayTitle(), styles.title, colors.foreground, Modifier.weight(1f), maxLines = 1)
-            RowField.ProjectIcon -> Box(Modifier.size(G.projectIcon).clip(projectShape)) {
-              if (artwork != null) artwork(row) else ProjectChip(row.projectTitle)
-            }
+            RowField.ProjectIcon -> if (artwork != null) Box(Modifier.size(G.projectIcon).clip(projectShape)) { artwork(row) } else ProjectChip(row.projectTitle)
             RowField.Agent -> ProviderMark(checkNotNull(driver), size = 14.dp)
             RowField.Spacer -> Spacer(Modifier.weight(1f))
             RowField.Time -> {
@@ -180,12 +187,10 @@ internal fun ChatRowContent(
   ) {
     if (!compact) Column(Modifier.width(G.projectIcon).align(Alignment.Top).padding(top = 2.dp),
       horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(11.dp)) {
-      Box(Modifier.size(G.projectIcon).clip(projectShape)) {
-        when {
-          artwork != null -> artwork(row)
-          row.projectTitle.isBlank() -> Icon(Glyphs.Message, colors.iconMuted, 16.dp)
-          else -> ProjectChip(row.projectTitle)
-        }
+      when {
+        artwork != null -> Box(Modifier.size(G.projectIcon).clip(projectShape)) { artwork(row) }
+        row.projectTitle.isBlank() -> Box(Modifier.size(G.projectIcon)) { Icon(Glyphs.Message, colors.iconMuted, 16.dp) }
+        else -> ProjectChip(row.projectTitle)
       }
       if (row.unread) Dot(colors.primaryText, 8.dp, Modifier.semantics { contentDescription = "Unread" })
     }

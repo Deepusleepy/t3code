@@ -135,7 +135,8 @@ internal fun SettingsIndex(
   val field = rememberTextFieldState()
   var searching by rememberSaveable { mutableStateOf(initiallySearching) }
   val progress = searchProgress(searching) { field.clearText() }
-  val active = searching || progress.value > 0f
+  val searchVisible by remember(progress) { derivedStateOf { progress.value > 0f } }
+  val active = searching || searchVisible
   val inboxEnabled = LocalFastLabs.current.inboxEnabled
   val baseGroups = remember(layout, inboxEnabled) { SettingsGroups(layout, inboxEnabled) }
   val groups by remember(baseGroups) {
@@ -210,7 +211,7 @@ internal fun SettingsIndex(
           }
         }
       }
-      if (!active) item(key = "version") {
+      if (!active) item(key = "version", contentType = "version") {
         TerceBrand(appVersion(), Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
       }
     }

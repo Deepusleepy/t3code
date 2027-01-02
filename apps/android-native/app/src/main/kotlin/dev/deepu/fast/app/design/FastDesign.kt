@@ -3,11 +3,10 @@ package dev.deepu.fast.app.design
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.em
 import dev.deepu.fast.app.theme.DarkTheme
 import dev.deepu.fast.app.theme.FastTheme
 import dev.deepu.fast.app.theme.Fast
@@ -30,16 +29,11 @@ enum class FastSurface {
 
 object FastDesign {
   val rootTitle: TextStyle
-    @Composable get() = Fast.type.title.copy(letterSpacing = (-0.035f).em)
+    @Composable @ReadOnlyComposable get() = Fast.type.rootTitle
   val threadTitle: TextStyle
-    @Composable get() = Fast.type.body.copy(
-      lineHeight = Fast.type.body.fontSize * 1.25f, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.023f).em,
-    )
+    @Composable @ReadOnlyComposable get() = Fast.type.threadTitle
   val threadStatus: TextStyle
-    @Composable get() = Fast.type.body.copy(
-      fontSize = Fast.type.body.fontSize * (12.5f / 16f), lineHeight = Fast.type.body.fontSize * (15f / 16f),
-      letterSpacing = (-0.023f).em,
-    )
+    @Composable @ReadOnlyComposable get() = Fast.type.threadStatus
 
   fun colors(surface: FastSurface, dark: Boolean) =
     (if (dark) DarkTheme else LightTheme).colors.forSurface(surface, dark, ThemePalette.Default)

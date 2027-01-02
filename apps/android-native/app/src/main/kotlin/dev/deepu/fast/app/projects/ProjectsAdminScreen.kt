@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -31,7 +32,7 @@ internal fun ProjectAdminStore.visit(page: AdminPage): ProjectAdminState {
     val token = open(page)
     onDispose { exit(token) }
   }
-  return state.collectAsState().value
+  return state.collectAsStateWithLifecycle().value
 }
 
 @Composable

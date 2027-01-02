@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.design.FastPressFeedback as Press
 import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.issues.IssueField
@@ -104,7 +105,7 @@ internal fun LinkedPullsScreen(core: T3Core, ref: ThreadRef, thread: ThreadSumma
     val store = remember(core, ref) { core.pullRequests(scope) }
     DisposableEffect(store) { onDispose { store.close() } }
     LifecycleStartEffect(store) { store.open(); onStopOrDispose { store.exit() } }
-    val state by store.state.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
     val source = state.sources.find { it.environment == ref.environmentId }
     val targets = remember(input, source, thread.projectId) {

@@ -7,7 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -16,12 +17,16 @@ import dev.deepu.fast.app.ui.MutableSetHolder
 import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Immutable
 class License(val name: String, val version: String, val licenses: String, val urls: String, val text: String?, val notice: String?)
 
 object Licenses {
   @Volatile private var loaded: List<License>? = null
+
+  fun cached(): List<License>? = loaded
 
   fun from(assets: AssetManager): List<License> = loaded ?: parse(assets.open(ASSET).use { it.readBytes().decodeToString() }).also { loaded = it }
 
@@ -73,9 +78,12 @@ object Licenses {
 @Composable
 fun LicensesScreen(onBack: () -> Unit) {
   val assets = LocalContext.current.assets
-  val all = remember(assets) { Licenses.from(assets) }
+  val loaded by produceState(Licenses.cached(), assets) {
+    if (value == null) value = withContext(Dispatchers.IO) { Licenses.from(assets) }
+  }
+  val all = loaded.orEmpty()
   val open = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
-  SettingsPage("Open source licenses", "${all.size} entries", onBack) {
+  SettingsPage("Open source licenses", loaded?.let { "${it.size} entries" }, onBack) {
     items(all.size, key = { all[it].name }, contentType = { "license" }) { index ->
       val license = all[index]
       LicenseRow(license, license.name in open.value) { open.toggle(license.name) }

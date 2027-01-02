@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.admin.AdminInput
 import dev.deepu.fast.app.peers.PeerRequestsCard
 import dev.deepu.fast.app.theme.Fast
@@ -25,7 +26,7 @@ internal fun LinkedComputers(store: PeerLinksStore, back: () -> Unit) {
     val token = store.open()
     onDispose { store.exit(token) }
   }
-  val state by store.state.collectAsState()
+  val state by store.state.collectAsStateWithLifecycle()
   val host = state.host
   val notice = when (state.visibleProblem) {
     AdminProblem.Unconfirmed -> "Refresh to confirm the change before trying again."

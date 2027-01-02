@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
@@ -36,7 +37,7 @@ fun GitSheet(store: GitStore, visible: Boolean, onDismissRequest: () -> Unit) {
   }
   WorkspaceSheet(store, visible, onDismissRequest) { commit, close ->
     key(store) {
-      val state by store.state.collectAsState()
+      val state by store.state.collectAsStateWithLifecycle()
       GitContent(state, store::refresh, store::search, store::more, store::submit, close, store::editDraft, store::dismissLink, commit)
     }
   }

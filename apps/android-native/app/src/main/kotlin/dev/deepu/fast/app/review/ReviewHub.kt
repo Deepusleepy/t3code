@@ -250,9 +250,10 @@ private fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boolea
   val list = state.current
   val label = "Search ${peer.title.lowercase()}"
   val progress = searchProgress(list.searching)
+  val showSearch by remember(progress) { derivedStateOf { progress.value > 0f } }
   Row(Modifier.fillMaxWidth().padding(horizontal = G.headerInset).height(G.rootHeader),
     Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically) {
-    if (list.searching || progress.value > 0f) {
+    if (list.searching || showSearch) {
       GlassSearchBar(query, { list.update { onQuery(it.take(if (peer == ReviewPeer.Pulls) 2048 else 200)) } },
         label, list.searching, progress, { list.searching = false }) {
         IconButton(Glyphs.Check, "Done searching", { list.searching = false })

@@ -18,21 +18,8 @@ import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.present.ProjectRef
 import dev.deepu.fast.core.projects.*
-import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-
-@Composable
-fun AddProjectEntry(core: T3Core, environment: EnvironmentId, enabled: Boolean = true, onAdded: (ProjectRef) -> Unit = {}) {
-  var visible by remember(core, environment) { mutableStateOf(false) }
-  SheetButton("Add project", { visible = true }, enabled = enabled)
-  if (visible) {
-    val scope = rememberCoroutineScope()
-    val store = remember(core) { core.projectAdmin(scope) }
-    val state = store.visit(AdminPage.Projects)
-    AddProjectSheet(store, state, { visible = false }, environment, onAdded)
-  }
-}
 
 private enum class Mode { Folder, New, Clone }
 

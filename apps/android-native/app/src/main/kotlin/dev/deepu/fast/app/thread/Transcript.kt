@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,24 +34,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.PerfMarksItem
-import dev.deepu.fast.app.picker.horizontalSwipe
 import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.FastTheme
 import dev.deepu.fast.app.theme.LocalFastTheme
+import dev.deepu.fast.app.ui.AssistantBlockPiece
 import dev.deepu.fast.app.ui.AssistantMessage
-import dev.deepu.fast.app.ui.AssistantPiece
 import dev.deepu.fast.app.ui.AuthorLine
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.ContextDivider
 import dev.deepu.fast.app.ui.CutBlock
 import dev.deepu.fast.app.ui.ErrorLine
 import dev.deepu.fast.app.ui.FastButton
+import dev.deepu.fast.app.ui.LocalCodeTextMeasurer
 import dev.deepu.fast.app.ui.Notice
 import dev.deepu.fast.app.ui.PlanCard
 import dev.deepu.fast.app.ui.Reasoning
@@ -57,12 +66,15 @@ import dev.deepu.fast.app.ui.ReportScroll
 import dev.deepu.fast.app.ui.RunFold
 import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.Subagent
+import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.Unsupported
 import dev.deepu.fast.app.ui.UserBubble
 import dev.deepu.fast.app.ui.WorkGroup
+import dev.deepu.fast.app.ui.hasUnfinishedTableRow
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.evidence.EvidenceHandle
+import dev.deepu.fast.core.markdown.MdBlock
 import dev.deepu.fast.core.markdown.MdCode
 import dev.deepu.fast.core.markdown.MdHeading
 import dev.deepu.fast.core.markdown.MdImage
@@ -80,6 +92,7 @@ import dev.deepu.fast.core.present.MessageAuthor
 import dev.deepu.fast.core.present.NoticeRow
 import dev.deepu.fast.core.present.OlderHistory
 import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.PieceKind
 import dev.deepu.fast.core.present.PlanRow
 import dev.deepu.fast.core.present.ReasoningRow
 import dev.deepu.fast.core.present.ReplyPiece
@@ -407,7 +420,8 @@ fun Transcript(
   val live = remember(rows) { TranscriptItems.streamingSplitKey(rows) }
   if (live != null && live != held) SideEffect { held = live }
   val items = remember(rows, live, held) { TranscriptItems(rows, live ?: held) }
-  val cuts = remember(handle, LocalDensity.current) { HashMap<String, CutBlock>() }
+  val cuts = remember(handle, LocalDensity.current) { CutPool() }
+  val codeMeasurer = rememberTextMeasurer(cacheSize = 16)
   val headerCount = if (older != OlderHistory.None) 1 else 0
   var opened by rememberSaveable { mutableStateOf(false) }
   val initial = if (!opened && lastMessage && !locating) rows.lastOrNull { it is UserMessageRow }?.key else null
@@ -419,6 +433,42 @@ fun Transcript(
   val currentLive by rememberUpdatedState(live)
   val currentItems by rememberUpdatedState(items)
   val currentHeaderCount by rememberUpdatedState(headerCount)
+  val currentKeepTimes by rememberUpdatedState(keepTimes)
+  val toggleTimes = remember { { keepTimes = !keepTimes } }
+  val distanceProvider = remember { { distance } }
+  fun releasePeek() {
+    if (distance <= 0f) return
+    snap?.cancel()
+    snap = scope.launch { animate(distance, 0f, animationSpec = spring(dampingRatio = .92f)) { value, _ -> distance = value } }
+  }
+  val peekConnection = remember(scope) {
+    object : NestedScrollConnection {
+      override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (currentKeepTimes || source != NestedScrollSource.UserInput || distance <= 0f || available.x >= 0f) return Offset.Zero
+        snap?.cancel()
+        val consumed = available.x.coerceAtLeast(-distance)
+        distance = (distance + consumed).coerceAtLeast(0f)
+        return Offset(consumed, 0f)
+      }
+
+      override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (currentKeepTimes || source != NestedScrollSource.UserInput || available.x <= 0f) return Offset.Zero
+        snap?.cancel()
+        distance = (distance + available.x).coerceAtLeast(0f)
+        return Offset(available.x, 0f)
+      }
+
+      override suspend fun onPreFling(available: Velocity): Velocity {
+        if (distance > 0f) releasePeek()
+        return Velocity.Zero
+      }
+
+      override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+        if (distance > 0f) releasePeek()
+        return Velocity.Zero
+      }
+    }
+  }
   LaunchedEffect(list) {
     snapshotFlow { list.isScrollInProgress }.distinctUntilChanged().collect { scrolling ->
       handle.following = !handle.locating && !scrolling && !list.canScrollForward
@@ -459,59 +509,228 @@ fun Transcript(
       override fun calculateBottomPadding() = base.calculateBottomPadding() + with(density) { dock.intValue.toDp() }
     }
   }
-  LazyColumn(
-    state = list,
-    modifier =
-      modifier.horizontalSwipe(!keepTimes, rightOnly = true, drag = {
-        snap?.cancel()
-        distance = it.coerceAtLeast(0f)
-      }, release = { _, _ ->
-        snap = scope.launch { animate(distance, 0f, animationSpec = spring(dampingRatio = .92f)) { value, _ -> distance = value } }
-      }).pointerInput(handle) {
-        awaitPointerEventScope { while (true) handle.held(awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) }
-      }.layout { measurable, constraints ->
-        val height = (constraints.maxHeight - topInset.roundToPx() - bottomInset.roundToPx() - dock.intValue).coerceAtLeast(0)
-        if (handle.lastHeight != height) {
-          if (handle.lastHeight >= 0 && handle.followsFromHere() && handle.lastIndex >= 0) {
-            list.requestScrollToItem(handle.lastIndex, END_OFFSET)
-          }
-          handle.lastHeight = height
-        }
-        val placeable = measurable.measure(constraints)
-        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-      },
-    contentPadding = padding,
-  ) {
-    if (older != OlderHistory.None) {
-      item(key = HISTORY_KEY, contentType = TranscriptItems.TYPE_HISTORY) { HistoryHeader(if (locating) OlderHistory.Loading else older, actions.onLoadOlder) }
-    }
-    items(count = items.count, key = items::keyOf, contentType = items::contentTypeOf) { item ->
-      val shownRows = items.rows
-      val r = items.rowIndexOf(item)
-      val row = shownRows[r]
-      val next = shownRows.getOrNull(r + 1)
-      val pieces = items.piecesOf(item)
-      PerfMarksItem({ items.contentTypeOf(item) }) {
-        if (row is UserMessageRow || row is AssistantMessageRow) {
-          val at = items.pieceIndexOf(item)
-          val showTime = (peek || keepTimes) && (pieces == null || at == pieces.lastIndex)
-          val fold = if (row is AssistantMessageRow) remember(items, r) { shownRows.replyFold(r) } else null
-          MessageActions(row, fold, actions, showTime, keepTimes, { keepTimes = !keepTimes }, { distance },
-            showActions && (pieces == null || at == pieces.lastIndex)) {
-            if (row is AssistantMessageRow) {
-              CompositionLocalProvider(LocalFastTheme provides replyTheme) {
-                if (pieces != null) {
-                  AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = false,
-                    { block -> cuts.getOrPut("$block:${row.key}") { CutBlock() } }, actions)
-                } else AssistantMessage(row, final = false, actions)
+  CompositionLocalProvider(LocalCodeTextMeasurer provides codeMeasurer) {
+    LazyColumn(
+      state = list,
+      modifier =
+        modifier.nestedScroll(peekConnection).pointerInput(keepTimes) {
+          if (keepTimes) return@pointerInput
+          val edge = 24.dp.toPx()
+          val slop = viewConfiguration.touchSlop
+          awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+            if (down.position.x !in edge..(size.width - edge)) return@awaitEachGesture
+            var claimed = false
+            try {
+              while (true) {
+                val change = awaitPointerEvent(PointerEventPass.Main).changes.singleOrNull() ?: break
+                if (change.id != down.id || change.isConsumed) break
+                val delta = change.position - down.position
+                if (!claimed) {
+                  if (!change.pressed || change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) break
+                  if (maxOf(abs(delta.x), abs(delta.y)) < slop) continue
+                  if (abs(delta.y) >= abs(delta.x) * .92f || delta.x <= 0f) break
+                  claimed = true
+                }
+                change.consume()
+                snap?.cancel()
+                distance = delta.x.coerceAtLeast(0f)
+                if (!change.pressed) break
               }
-            } else if (row is UserMessageRow) {
-              if (row.delivery == Delivery.Sent) SentBubble(row, row.key in expanded, actions)
-              else FeedRowView(row, next, expanded, actions)
-              if ("t3-citation://v1/" in row.text) actions.citations(row.text)
+            } finally {
+              if (claimed || distance > 0f) releasePeek()
             }
           }
-        } else FeedRowView(row, next, expanded, actions)
+        }.pointerInput(handle) {
+          awaitPointerEventScope { while (true) handle.held(awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) }
+        }.layout { measurable, constraints ->
+          val height = (constraints.maxHeight - topInset.roundToPx() - bottomInset.roundToPx() - dock.intValue).coerceAtLeast(0)
+          if (handle.lastHeight != height) {
+            if (handle.lastHeight >= 0 && handle.followsFromHere() && handle.lastIndex >= 0) {
+              list.requestScrollToItem(handle.lastIndex, END_OFFSET)
+            }
+            handle.lastHeight = height
+          }
+          val placeable = measurable.measure(constraints)
+          layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+        },
+      contentPadding = padding,
+    ) {
+      if (older != OlderHistory.None) {
+        item(key = HISTORY_KEY, contentType = TranscriptItems.TYPE_HISTORY) { HistoryHeader(if (locating) OlderHistory.Loading else older, actions.onLoadOlder) }
+      }
+      items(count = items.count, key = items::keyOf, contentType = items::contentTypeOf) { item ->
+        val shownRows = items.rows
+        val r = items.rowIndexOf(item)
+        val row = shownRows[r]
+        val next = shownRows.getOrNull(r + 1)
+        val pieces = items.piecesOf(item)
+        PerfMarksItem({ items.contentTypeOf(item) }) {
+          if (row is AssistantMessageRow && pieces != null) {
+            val at = items.pieceIndexOf(item)
+            val piece = pieces[at]
+            val blocks = row.blocks
+            val last = at == pieces.lastIndex
+            val showTime = (peek || keepTimes) && last
+            val fold = if (row.streaming) null else remember(row.key, r, shownRows.getOrNull(r - 1)) { shownRows.replyFold(r) }
+            val rowLookup = remember(row.key, r) { { currentItems.rows.getOrNull(r)?.takeIf { it.key == row.key } ?: currentItems.rows.lastOrNull { it.key == row.key } } }
+            if (blocks != null && piece.kind != PieceKind.Text) {
+              val block = blocks[piece.block]
+              val cut = if (block is MdCode || block is MdTable) cuts.getOrPut(row.key, piece.block) else null
+              val split = piece.takeUnless { it.kind == PieceKind.Block }
+              val part = if (split == null) block else remember(block, split) { split.slice(blocks) }
+              val unfinishedLine = last && row.streaming && row.text.hasUnfinishedTableRow()
+              AssistantPieceItem(
+                rowKey = row.key,
+                fold = fold,
+                actions = actions,
+                showTime = showTime,
+                keepTimes = keepTimes,
+                toggleTimes = toggleTimes,
+                distance = distanceProvider,
+                showActions = showActions && last,
+                currentRow = rowLookup,
+                replyTheme = replyTheme,
+                block = block,
+                piece = piece,
+                part = part,
+                first = at == 0,
+                last = last,
+                cut = cut,
+                unfinishedLine = unfinishedLine,
+              )
+            } else {
+              val sliced = remember(row.text, piece) { row.text.slice(piece.from, piece.to).removeSuffix("\n") }
+              AssistantTextPieceItem(
+                rowKey = row.key,
+                fold = fold,
+                actions = actions,
+                showTime = showTime,
+                keepTimes = keepTimes,
+                toggleTimes = toggleTimes,
+                distance = distanceProvider,
+                showActions = showActions && last,
+                currentRow = rowLookup,
+                replyTheme = replyTheme,
+                text = sliced,
+                piece = piece,
+                first = at == 0,
+                last = last,
+              )
+            }
+          } else if (row is UserMessageRow || row is AssistantMessageRow) {
+            val showTime = peek || keepTimes
+            val fold = if (row is AssistantMessageRow && !row.streaming) remember(row.key, r, shownRows.getOrNull(r - 1)) { shownRows.replyFold(r) } else null
+            MessageActions(row, fold, actions, showTime, keepTimes, toggleTimes, distanceProvider, showActions) {
+              if (row is AssistantMessageRow) {
+                CompositionLocalProvider(LocalFastTheme provides replyTheme) {
+                  AssistantMessage(row, final = false, actions)
+                }
+              } else if (row is UserMessageRow) {
+                if (row.delivery == Delivery.Sent) SentBubble(row, row.key in expanded, actions)
+                else FeedRowView(row, next, expanded, actions)
+                if ("t3-citation://v1/" in row.text) actions.citations(row.text)
+              }
+            }
+          } else FeedRowView(row, next, expanded, actions)
+        }
+      }
+    }
+  }
+}
+
+@Stable
+private class CutPool(private val limit: Int = 64) {
+  private val entries = object : LinkedHashMap<String, CutBlock>(16, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CutBlock>): Boolean = size > limit
+  }
+
+  fun getOrPut(rowKey: String, block: Int): CutBlock {
+    val key = "$block:$rowKey"
+    return entries.getOrPut(key) { CutBlock() }
+  }
+}
+
+@Composable
+private fun AssistantPieceItem(
+  rowKey: String,
+  fold: RunFoldRow?,
+  actions: TranscriptActions,
+  showTime: Boolean,
+  keepTimes: Boolean,
+  toggleTimes: () -> Unit,
+  distance: () -> Float,
+  showActions: Boolean,
+  currentRow: () -> FeedRow?,
+  replyTheme: FastTheme,
+  block: MdBlock,
+  piece: ReplyPiece,
+  part: MdBlock,
+  first: Boolean,
+  last: Boolean,
+  cut: CutBlock?,
+  unfinishedLine: Boolean,
+) {
+  MessageActions(
+    rowKey = rowKey,
+    isUser = false,
+    time = fold?.endedAtEpochMs,
+    fold = fold,
+    actions = actions,
+    showTime = showTime,
+    keepTimes = keepTimes,
+    toggleTimes = toggleTimes,
+    distance = distance,
+    showActions = showActions,
+    currentRow = currentRow,
+  ) {
+    CompositionLocalProvider(LocalFastTheme provides replyTheme) {
+      AssistantBlockPiece(block, piece, part, first, last, cut, unfinishedLine)
+    }
+  }
+}
+
+@Composable
+private fun AssistantTextPieceItem(
+  rowKey: String,
+  fold: RunFoldRow?,
+  actions: TranscriptActions,
+  showTime: Boolean,
+  keepTimes: Boolean,
+  toggleTimes: () -> Unit,
+  distance: () -> Float,
+  showActions: Boolean,
+  currentRow: () -> FeedRow?,
+  replyTheme: FastTheme,
+  text: String,
+  piece: ReplyPiece,
+  first: Boolean,
+  last: Boolean,
+) {
+  MessageActions(
+    rowKey = rowKey,
+    isUser = false,
+    time = fold?.endedAtEpochMs,
+    fold = fold,
+    actions = actions,
+    showTime = showTime,
+    keepTimes = keepTimes,
+    toggleTimes = toggleTimes,
+    distance = distance,
+    showActions = showActions,
+    currentRow = currentRow,
+  ) {
+    CompositionLocalProvider(LocalFastTheme provides replyTheme) {
+      val theme = Fast.theme
+      Box(
+        Modifier
+          .fillMaxWidth()
+          .padding(
+            top = if (first) 0.dp else if (piece.part == 0) theme.space.blockGap else 0.dp,
+            bottom = if (!last) 0.dp else 8.dp,
+          )
+      ) {
+        Txt(text, theme.type.body, theme.colors.foreground)
       }
     }
   }
@@ -548,7 +767,17 @@ private fun FeedRowView(row: FeedRow, next: FeedRow?, expanded: Set<String>, act
       )
     is AssistantMessageRow -> AssistantMessage(row, final = false, actions)
     is RunFoldRow -> RunFold(row, row.open, actions.onToggleFold)
-    is WorkGroupRow -> WorkGroup(row, expanded, actions)
+    is WorkGroupRow -> {
+      val relevant = if (row.entries.size == 1) {
+        val k = "entry:" + row.entries[0].itemId.value
+        if (k in expanded) remember(k) { setOf(k) } else emptySet()
+      } else if (row.key !in expanded) {
+        emptySet()
+      } else {
+        expanded
+      }
+      WorkGroup(row, relevant, actions)
+    }
     is ReasoningRow -> Reasoning(row, row.key in expanded, actions.onToggle)
     is SubagentRow -> Subagent(row, row.childThreadId?.let { actions.open(ThreadRef(actions.environment, it)) })
     is PlanRow -> PlanCard(row, actions)

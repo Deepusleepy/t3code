@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.review.*
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
@@ -36,7 +37,7 @@ fun WorkflowRunsScreen(store: WorkflowRunsStore, onBack: (() -> Unit)? = null) {
   val destination = LocalDestination.current
   val run = destination?.target as? DeepLink.WorkflowRun
   if (run != null) {
-    val pages by store.state.collectAsState()
+    val pages by store.state.collectAsStateWithLifecycle()
     val owner = pages.keys.find { it.env == run.environment }
     if (owner != null) LaunchedEffect(run, owner) {
       store.select(owner, run.runId)
@@ -73,8 +74,8 @@ private fun WorkflowStep.referenceKey() = environment to (thread?.value ?: name)
 
 @Composable
 internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalone: Boolean = false, back: (() -> Unit)? = null) {
-  val pages by store.state.collectAsState()
-  val selected by store.selected.collectAsState()
+  val pages by store.state.collectAsStateWithLifecycle()
+  val selected by store.selected.collectAsStateWithLifecycle()
   val list = state.current
   if (standalone && back != null) BackHandler(enabled = selected == null && !list.searching, onBack = back)
   val tab = state.status ?: when {
@@ -185,7 +186,7 @@ private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view:
   val children = (page.data?.runs.orEmpty().filter { it.parent == view.id } + detail?.children.orEmpty()).distinctBy { it.id }
   var answering by remember { mutableStateOf<Question?>(null) }
   var cancelling by remember { mutableStateOf(false) }
-  val transcript by store.transcript.collectAsState()
+  val transcript by store.transcript.collectAsStateWithLifecycle()
   ToolHeader(run?.workflow ?: "Workflow", page.host.label, back) {
     ToolButton(Glyphs.Refresh, "Refresh", store::refresh)
   }

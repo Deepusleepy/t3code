@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.admin.AdminChoices
 import dev.deepu.fast.app.admin.AdminInput
 import dev.deepu.fast.app.theme.Glyphs
@@ -34,7 +35,7 @@ fun PeerLinksSheet(store: PeerLinksStore, onDismiss: () -> Unit) {
     val token = store.open()
     onDispose { store.exit(token) }
   }
-  val state by store.state.collectAsState()
+  val state by store.state.collectAsStateWithLifecycle()
   FastSheet(true, onDismiss) {
     val host = state.host
     PageHeader("Linked computers", onDismiss) {

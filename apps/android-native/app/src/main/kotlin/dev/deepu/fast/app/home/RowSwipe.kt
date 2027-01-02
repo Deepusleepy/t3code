@@ -66,6 +66,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+@androidx.compose.runtime.Stable
 class RowSwipes(
   private val core: T3Core,
   private val shown: ShownThreads,

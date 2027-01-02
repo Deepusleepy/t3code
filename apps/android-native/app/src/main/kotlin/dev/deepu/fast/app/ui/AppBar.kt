@@ -22,11 +22,51 @@ internal fun appBarTop() = WindowInsets.statusBars.union(WindowInsets.displayCut
 internal val LocalDockPadding = compositionLocalOf { 0.dp }
 internal val LocalBarButtons = compositionLocalOf { false }
 
+private class BarRegistration(
+  private val host: BarHost,
+  val overlay: Boolean,
+  render: @Composable () -> Unit,
+  locals: CompositionLocalContext,
+) : RememberObserver {
+  val render = mutableStateOf(render)
+  val locals = mutableStateOf(locals)
+
+  init {
+    host.bars.add(this)
+  }
+
+  override fun onRemembered() {
+    if (this !in host.bars) host.bars.add(this)
+  }
+
+  override fun onForgotten() {
+    host.bars.remove(this)
+  }
+
+  override fun onAbandoned() {
+    host.bars.remove(this)
+  }
+}
+
 private class BarHost(val view: android.view.View) {
-  val bars = mutableStateListOf<@Composable () -> Unit>()
+  val bars = mutableStateListOf<BarRegistration>()
 }
 
 private val LocalBarHost = compositionLocalOf<BarHost?> { null }
+
+@Composable
+private fun BarSlot(entry: BarRegistration) {
+  val backdrop = LocalGlassBackdrop.current
+  val solid = if (!entry.overlay) Fast.colors.screen else null
+  val render = entry.render.value
+  CompositionLocalProvider(entry.locals.value) {
+    CompositionLocalProvider(
+      LocalGlassBackdrop provides backdrop,
+      LocalSolidGlassBackdrop provides solid,
+      LocalBarHost provides null,
+    ) { render() }
+  }
+}
 
 @Composable
 internal fun PageBackdrop(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
@@ -39,7 +79,7 @@ internal fun PageBackdrop(modifier: Modifier = Modifier, content: @Composable ()
       Backdrop(source) {
         CompositionLocalProvider(LocalBarHost provides host, content = content)
       }
-      host.bars.forEach { bar -> key(bar) { bar() } }
+      host.bars.forEach { entry -> key(entry) { BarSlot(entry) } }
     }
   }
 }
@@ -72,8 +112,7 @@ fun AppBar(
           verticalArrangement = Arrangement.Center,
         ) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            val style = Fast.type.secondaryHeader.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.025f).em)
-            Txt(title, style, Fast.colors.headerForeground, Modifier.weight(1f, fill = false), maxLines = 1)
+            Txt(title, Fast.type.appBarTitle, Fast.colors.headerForeground, Modifier.weight(1f, fill = false), maxLines = 1)
             if (onTitle != null) Icon(Glyphs.ChevronDown, Fast.colors.iconMuted, 14.dp)
           }
           if (!subtitle.isNullOrEmpty()) {
@@ -106,23 +145,9 @@ internal fun PageBar(height: Dp, overlay: Boolean = false, bar: @Composable () -
   } else {
     if (!overlay) Spacer(Modifier.fillMaxWidth().height(height))
     val locals = currentCompositionLocalContext
-    val current by rememberUpdatedState(bar)
-    val context by rememberUpdatedState(locals)
-    DisposableEffect(host) {
-      val render: @Composable () -> Unit = {
-        val backdrop = LocalGlassBackdrop.current
-        val solid = if (!overlay) Fast.colors.screen else null
-        CompositionLocalProvider(context) {
-          CompositionLocalProvider(
-            LocalGlassBackdrop provides backdrop,
-            LocalSolidGlassBackdrop provides solid,
-            LocalBarHost provides null,
-          ) { current() }
-        }
-      }
-      host.bars.add(render)
-      onDispose { host.bars.remove(render) }
-    }
+    val entry = remember(host, overlay) { BarRegistration(host, overlay, bar, locals) }
+    entry.render.value = bar
+    if (entry.locals.value != locals) entry.locals.value = locals
     return if (overlay) height else 0.dp
   }
 }

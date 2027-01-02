@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -49,6 +50,7 @@ import dev.deepu.fast.app.theme.Icon
 import kotlinx.coroutines.delay
 
 @Composable
+@NonRestartableComposable
 fun Txt(
   text: String,
   style: TextStyle,
@@ -162,6 +164,7 @@ fun FastButton(
 }
 
 @Composable
+@NonRestartableComposable
 fun Dot(color: Color, size: Dp, modifier: Modifier = Modifier) {
   Box(modifier.size(size).background(color, CircleShape))
 }
@@ -232,6 +235,7 @@ class MutableSetHolder(initial: Set<String>) {
 }
 
 @Composable
+@NonRestartableComposable
 fun ShimmerText(text: String, style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = 1) {
   SteppedShimmer(text, style, modifier, maxLines)
 }

@@ -40,6 +40,7 @@ import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.usage.*
 import java.math.BigDecimal
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,22 +86,26 @@ fun UsageScreen(
   var busy by remember { mutableStateOf(false) }
   var result by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
-  fun submit(env: EnvironmentId, action: UsageAction) {
-    val send = state.actions[env] ?: return
-    if (busy) return
-    busy = true
-    result = null
-    scope.launch {
-      try {
-        result = send(action).usageLabel() ?: "Check usage for the latest status."
-        monitor.refresh()
-      } finally {
-        busy = false
+  val currentBusy by rememberUpdatedState(busy)
+  val submit: (EnvironmentId, UsageAction) -> Unit = remember(state, monitor, scope) {
+    { env, action ->
+      val send = state.actions[env]
+      if (send != null && !currentBusy) {
+        busy = true
+        result = null
+        scope.launch {
+          try {
+            result = send(action).usageLabel() ?: "Check usage for the latest status."
+            monitor.refresh()
+          } finally {
+            busy = false
+          }
+        }
       }
     }
   }
   UsageContent(hosts, hostLabels, modifier, bottom, monitor = monitor, busy = busy, result = result,
-    onBack = onBack, initialHost = initialHost, actions = state.actions.keys, refresh = state.onRefresh, limitsList = limitsList, submit = ::submit)
+    onBack = onBack, initialHost = initialHost, actions = state.actions.keys, refresh = state.onRefresh, limitsList = limitsList, submit = submit)
 }
 
 @Composable
@@ -137,11 +142,43 @@ internal fun UsageContent(
   val filter = hostLabels.keys.find { it.value == selected }
   val hosts = remember(allHosts, filter) { allHosts.filter { filter == null || it.environment == filter } }
   val limits = metric == Metric.Limits
-  val usage = remember(hosts, days, limits) {
-    if (limits) UsageAggregator.aggregate(hosts.map { host ->
+  val bucketCount = remember(hosts, limits) {
+    if (limits) 0 else hosts.sumOf { it.snapshot?.summary?.buckets?.size ?: 0 }
+  }
+  fun computeUsage(): AggregatedUsage = if (limits) {
+    UsageAggregator.aggregate(hosts.map { host ->
       val snapshot = host.snapshot
       if (snapshot?.summary == null) host else host.copy(snapshot = snapshot.copy(summary = null))
-    }) else usageForDays(hosts.map { it.forHistory() }, days)
+    })
+  } else {
+    usageForDays(hosts.map { it.forHistory() }, days)
+  }
+  val inlineUsage = remember(hosts, days, limits, bucketCount) {
+    if (bucketCount <= 32) computeUsage() else null
+  }
+  val asyncUsage by produceState(inlineUsage ?: UsageAggregator.aggregate(emptyList()), hosts, days, limits, bucketCount) {
+    if (inlineUsage != null) {
+      value = inlineUsage
+    } else {
+      value = withContext(Dispatchers.Default) { computeUsage() }
+    }
+  }
+  val usage = inlineUsage ?: asyncUsage
+  val accessRequestsByHost = remember(hosts) {
+    hosts.mapNotNull { host ->
+      val requests = host.snapshot?.let { snapshot ->
+        (snapshot.summary?.accessRequests.orEmpty() + snapshot.accounts.filter {
+          it.sourceId == null && !it.fromReport && it.limits.needsUsageAccess && !it.limits.usageAccessDenied
+        }.map { UsageAccessRequest(it.id, it.driver, it.driver) }).distinctBy { it.instanceId }
+      }.orEmpty()
+      if (requests.isEmpty()) null else host to requests
+    }
+  }
+  val groupedAccounts = remember(usage.accounts) {
+    usage.accounts.groupBy { it.account.driver }
+  }
+  val byModelEntries = remember(usage.byModel) {
+    usage.byModel.entries.toList()
   }
   LaunchedEffect(monitor, metric, lifecycle) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -162,9 +199,9 @@ internal fun UsageContent(
   val clock = produceState(System.currentTimeMillis(), lifecycle, lastReset) {
     if (lastReset > 0) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       while (true) {
-        value = System.currentTimeMillis()
         if (value >= lastReset) break
         delay(60_000)
+        value = System.currentTimeMillis()
       }
     }
   }
@@ -184,12 +221,12 @@ internal fun UsageContent(
           verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
           val cached = hosts.any { it.snapshot != null }
-          if (busy || refreshing && (cached || !limits)) item("refresh") {
+          if (busy || refreshing && (cached || !limits)) item("refresh", "refresh") {
             Txt(if (busy) "Updating…" else if (cached) "Refreshing…" else "Checking usage…",
               theme.type.label, theme.colors.foregroundMuted, Modifier.announceUsage())
           }
           if (metric != Metric.Limits) {
-            history(usage, metric, days, hostLabels)
+            history(usage, byModelEntries, metric, days, hostLabels)
             return@LazyColumn
           }
           result?.let { item("action", "action") { Txt(it.displayLabel() ?: "Check usage for the latest status.", theme.type.footnoteMedium, theme.colors.foreground, Modifier.announceUsage()) } }
@@ -198,19 +235,14 @@ internal fun UsageContent(
               Txt(notice, theme.type.footnote, theme.colors.warningForeground, Modifier.padding(theme.space.cardPad).announceUsage())
             }
           }
-          for (host in hosts) {
+          for ((host, requests) in accessRequestsByHost) {
             val env = host.environment
-            val requests = host.snapshot?.let { snapshot ->
-              (snapshot.summary?.accessRequests.orEmpty() + snapshot.accounts.filter {
-                it.sourceId == null && !it.fromReport && it.limits.needsUsageAccess && !it.limits.usageAccessDenied
-              }.map { UsageAccessRequest(it.id, it.driver, it.driver) }).distinctBy { it.instanceId }
-            }.orEmpty()
             items(requests, key = { "access:${env.value.length}:${env.value}:${it.instanceId}" }, contentType = { "access" }) { request ->
               AccessCard(request, hostLabels.computer(env), !busy && !refreshing && env in actions &&
                 host.status == UsageStatus.AccessDenied) { submit(env, it) }
             }
           }
-          usage.accounts.groupBy { it.account.driver }.forEach { (driver, accounts) ->
+          groupedAccounts.forEach { (driver, accounts) ->
             if (accounts.size > 1) item("provider:$driver", "heading") {
               Txt("${usageProvider(driver)} · ${accounts.size} accounts", theme.type.footnoteMedium, theme.colors.foregroundMuted)
             }
@@ -256,6 +288,7 @@ internal fun UsageContent(
 }
 
 @Composable
+@NonRestartableComposable
 private fun QuotaHeading(driver: String, title: String, detail: String) {
   Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(top = 18.dp),
     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -314,8 +347,10 @@ private fun QuotaCard(
 
 @Composable
 private fun QuotaRow(
-  driver: String, window: QuotaWindow, clock: State<Long>, target: Double? = window.evenRemaining(clock.value),
+  driver: String, window: QuotaWindow, clock: State<Long>,
 ) {
+  val now = clock.value
+  val target = window.evenRemaining(now)
   val colors = Fast.colors
   val type = Fast.type
   val color = when {
@@ -363,7 +398,7 @@ private fun QuotaRow(
       }
     }
     if (window.blocked) Txt("Limit reached", type.label, colors.dangerForeground, Modifier.announceUsage())
-    val reset = window.resetCountdown(clock.value)
+    val reset = window.resetCountdown(now)
     if (reset != null) Row {
       Txt(if (reset == "now") "Resets now" else "Resets in $reset", type.labelTnum, colors.foregroundMuted, Modifier.weight(1f))
       if (pace != null) Txt(pace, type.labelMedium, colors.foregroundMuted)
