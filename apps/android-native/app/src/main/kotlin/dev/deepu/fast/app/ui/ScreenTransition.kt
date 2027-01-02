@@ -204,7 +204,7 @@ internal fun TabTransition(tab: RootTab, order: List<String>, content: @Composab
   val reduced = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
   var recent by remember { mutableStateOf(emptyList<RootTab>()) }
   val retained = remember(tab, recent) {
-    (recent - tab).takeLast(4) + tab
+    (recent - tab).takeLast(2) + tab
   }
   var previous by remember { mutableStateOf(tab) }
   var outgoing by remember { mutableStateOf<RootTab?>(null) }

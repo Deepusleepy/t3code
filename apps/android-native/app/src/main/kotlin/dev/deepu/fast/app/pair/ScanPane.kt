@@ -49,6 +49,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.Txt
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -56,10 +57,19 @@ import kotlinx.coroutines.withContext
 
 private const val START_WITHIN_MS = 5_000L
 
-@Volatile private var cachedCanScan: Boolean? = null
-@Volatile private var cachedQrCamera: QrCamera? = null
+private class CachedValue<K : Any, V>(val key: WeakReference<K>, val value: V)
 
-fun canScan(context: Context): Boolean = cachedCanScan ?: context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY).also { cachedCanScan = it }
+@Volatile private var cachedCanScan: CachedValue<PackageManager, Boolean>? = null
+@Volatile private var cachedQrCamera: CachedValue<Context, QrCamera>? = null
+
+fun canScan(context: Context): Boolean {
+  val pm = context.packageManager
+  val hit = cachedCanScan
+  if (hit != null && hit.key.get() === pm) return hit.value
+  return pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY).also {
+    cachedCanScan = CachedValue(WeakReference(pm), it)
+  }
+}
 
 /** Looks for a pairing QR code. [onText] gives why a code it read is no pairing code, or null once one is taken. */
 @Composable
@@ -73,11 +83,18 @@ fun ScanPane(onText: (String) -> String?, onType: () -> Unit, onClose: () -> Uni
   var asked by rememberSaveable { mutableStateOf(false) }
   var onlySettingsCanAllow by rememberSaveable { mutableStateOf(false) }
   LaunchedEffect(context) {
-    if (cachedCanScan == null || cachedQrCamera == null) {
+    val app = context.applicationContext
+    val pm = context.packageManager
+    val scanHit = cachedCanScan?.takeIf { it.key.get() === pm }
+    val camHit = cachedQrCamera?.takeIf { it.key.get() === app }
+    if (scanHit == null || camHit == null) {
       withContext(Dispatchers.IO) {
-        val supported = cachedCanScan ?: context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY).also { cachedCanScan = it }
-        if (supported && cachedQrCamera == null) {
-          cachedQrCamera = try { QrCamera.find(context.applicationContext) } catch (_: Exception) { null }
+        val supported = scanHit?.value ?: pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY).also {
+          cachedCanScan = CachedValue(WeakReference(pm), it)
+        }
+        if (supported && cachedQrCamera?.key?.get() !== app) {
+          val found = try { QrCamera.find(app) } catch (_: Exception) { null }
+          if (found != null) cachedQrCamera = CachedValue(WeakReference(app), found)
         }
       }
     }
@@ -138,7 +155,8 @@ private fun Scanner(onText: (String) -> String?, onType: () -> Unit) {
   val theme = Fast.theme
   val context = LocalContext.current
   val currentOnText by rememberUpdatedState(onText)
-  var camera by remember { mutableStateOf(cachedQrCamera) }
+  val app = context.applicationContext
+  var camera by remember { mutableStateOf(cachedQrCamera?.takeIf { it.key.get() === app }?.value) }
   var failed by remember { mutableStateOf(false) }
   var tries by remember { mutableIntStateOf(0) }
   var refusal by remember { mutableStateOf<String?>(null) }
@@ -148,12 +166,12 @@ private fun Scanner(onText: (String) -> String?, onType: () -> Unit) {
     camera = null
     camera =
       try {
-        withContext(Dispatchers.IO) { QrCamera.find(context.applicationContext) }
+        withContext(Dispatchers.IO) { QrCamera.find(app) }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {
         null
-      }.also { if (it != null) cachedQrCamera = it }
+      }.also { if (it != null) cachedQrCamera = CachedValue(WeakReference(app), it) }
     failed = camera == null
   }
   if (failed) {
