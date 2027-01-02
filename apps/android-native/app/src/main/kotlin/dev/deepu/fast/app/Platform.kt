@@ -8,9 +8,9 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import androidx.sqlite.SQLiteDriver
-import androidx.sqlite.driver.AndroidSQLiteDriver
 import dev.deepu.fast.app.data.AndroidProofKeys
 import dev.deepu.fast.app.data.KeystoreSecretVault
+import dev.deepu.fast.app.data.WalAndroidSQLiteDriver
 import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.net.Blobs
@@ -22,6 +22,7 @@ import dev.deepu.fast.core.net.OkHttpTransport
 import dev.deepu.fast.core.net.WireListener
 import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
+import dev.deepu.fast.core.persist.CacheBudget
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StoragePaths
@@ -60,8 +61,9 @@ fun corePlatform(
   elapsedMs: () -> Long = SystemClock::elapsedRealtime,
   proofKeys: ProofKeys = SealedProofKeys(vault),
   blobs: Blobs = Blobs.NONE,
-  driver: SQLiteDriver = AndroidSQLiteDriver(),
+  driver: SQLiteDriver = WalAndroidSQLiteDriver(),
   screenOn: () -> Boolean = { false },
+  cacheBudget: CacheBudget = CacheBudget(),
 ): CorePlatform {
   return CorePlatform(
     driver = object : SQLiteDriver by driver {
@@ -87,6 +89,7 @@ fun corePlatform(
     receivedBytes = { TrafficStats.getUidRxBytes(Process.myUid()) },
     blobs = blobs,
     screenOn = screenOn,
+    cacheBudget = cacheBudget,
   )
 }
 
@@ -111,6 +114,7 @@ fun realCore(app: Application): T3Core {
         appBuild = installedBuild(app),
         blobs = FileBlobs(transport::okHttp, imageDir(app), File(app.applicationInfo.dataDir, "cache/images")),
         screenOn = { app.getSystemService(PowerManager::class.java)?.isInteractive == true },
+        cacheBudget = CacheBudget(coalesceMs = 200L),
       )
     )
   return AndroidCore(core, transport)

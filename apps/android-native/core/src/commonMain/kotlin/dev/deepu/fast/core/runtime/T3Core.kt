@@ -35,6 +35,7 @@ import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.newthread.Shared
 import dev.deepu.fast.core.newthread.UnsentThread
+import dev.deepu.fast.core.persist.CacheBudget
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StorageDispatchers
@@ -308,7 +309,13 @@ enum class ForgetResult {
 }
 
 /** One set for the whole process, shared by every engine. [files] reads and cuts up project files, which can take long enough to hold up a host. */
-class CoreDispatchers(val engine: EngineDispatchers, val storage: StorageDispatchers, val registry: CoroutineDispatcher, val files: CoroutineDispatcher = registry) {
+class CoreDispatchers(
+  val engine: EngineDispatchers,
+  val storage: StorageDispatchers,
+  val registry: CoroutineDispatcher,
+  val files: CoroutineDispatcher = registry,
+  val background: CoroutineDispatcher = engine.decode,
+) {
   companion object
 }
 
@@ -342,11 +349,14 @@ class CorePlatform(
   val blobs: Blobs = Blobs.NONE,
   /** Whether the screen is on, whichever app is on it. */
   val screenOn: () -> Boolean = { false },
+  val cacheBudget: CacheBudget = CacheBudget(),
 )
 
 fun T3Core(platform: CorePlatform): T3Core = Registry(platform)
 
 
+
+fun T3Core.startupHasConnectSelections(): Boolean? = (runtime as? Registry)?.startupHasConnectSelections()
 
 suspend fun T3Core.connectSelections() = (runtime as Registry).selections()
 

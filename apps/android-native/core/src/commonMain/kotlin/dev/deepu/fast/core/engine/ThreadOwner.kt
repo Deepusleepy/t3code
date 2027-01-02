@@ -574,6 +574,9 @@ internal class ThreadOwner(
   override val isWatched: Boolean
     get() = isLeased
 
+  override val preferBackgroundDecode: Boolean
+    get() = !isLeased
+
   override fun storedBaseRefused() = parts.toEngine(EngineMessage.BaseUnusable(thread))
 
   override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) {

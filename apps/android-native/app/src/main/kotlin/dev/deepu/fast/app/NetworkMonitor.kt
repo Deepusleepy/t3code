@@ -55,7 +55,7 @@ internal class NetworkMonitor(
       if (event != null) {
         onEvent(event)
         if (event == NetworkEvent.Available && app != null) {
-          main.launch { app.connect.retryStartup() }
+          main.launch { app.retryConnectStartup() }
         }
       }
     }
