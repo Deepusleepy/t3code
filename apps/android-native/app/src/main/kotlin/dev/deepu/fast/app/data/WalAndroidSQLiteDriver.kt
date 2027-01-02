@@ -16,8 +16,7 @@ class WalAndroidSQLiteDriver : SQLiteDriver {
       SQLiteDatabase.OpenParams.Builder()
         .setOpenFlags(
           SQLiteDatabase.OPEN_READWRITE or
-            SQLiteDatabase.CREATE_IF_NECESSARY or
-            SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING
+            SQLiteDatabase.CREATE_IF_NECESSARY
         )
         .setJournalMode("WAL")
         .build()
