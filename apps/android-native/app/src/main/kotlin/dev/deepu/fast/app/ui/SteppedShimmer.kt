@@ -1,7 +1,6 @@
 package dev.deepu.fast.app.ui
 
 import android.database.ContentObserver
-import android.graphics.Matrix
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -13,13 +12,14 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.LinearGradientShader
-import androidx.compose.ui.graphics.Shader
-import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
@@ -82,37 +82,6 @@ private fun motionEnabled(resolver: android.content.ContentResolver) = callbackF
   awaitClose { resolver.unregisterContentObserver(observer) }
 }
 
-private class ShimmerBrush(muted: Color, bright: Color) : ShaderBrush() {
-  private val stops = listOf(muted, bright, bright, muted)
-  private val matrix = Matrix()
-  private var shader: Shader? = null
-  private var shaderWidth = 0f
-  private var pendingProgress = -1f
-
-  override fun createShader(size: Size): Shader {
-    shaderWidth = size.width
-    val band = (size.width * 0.65f).coerceAtLeast(1f)
-    return LinearGradientShader(Offset.Zero, Offset(band, 0f), stops).also {
-      shader = it
-      applyProgress(pendingProgress, size.width)
-    }
-  }
-
-  fun applyProgress(progress: Float, fallbackWidth: Float) {
-    pendingProgress = progress
-    val current = shader ?: return
-    val width = if (shaderWidth > 0f) shaderWidth else fallbackWidth
-    if (progress < 0f) {
-      matrix.setTranslate(-width * 2f - 100f, 0f)
-    } else {
-      val band = width * 0.65f
-      val x = (width + band) * progress - band
-      matrix.setTranslate(x, 0f)
-    }
-    current.setLocalMatrix(matrix)
-  }
-}
-
 @Composable
 fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = 1, active: Boolean = true) {
   val colors = Fast.colors
@@ -147,16 +116,27 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
       }
     }
   }
-  val brush = remember(colors.foregroundMuted, colors.foreground) {
-    ShimmerBrush(colors.foregroundMuted, colors.foreground)
-  }
-  val ink = remember(style, brush) { style.copy(brush = brush) }
+  val ink = remember(style, colors.foregroundMuted) { style.copy(color = colors.foregroundMuted) }
+  val glow = colors.foreground
+  val bandStops = remember(glow) { listOf(Color.Transparent, glow, glow, Color.Transparent) }
   BasicText(
     text,
-    modifier.drawWithContent {
-      brush.applyProgress(progress.floatValue, size.width)
-      drawContent()
-    },
+    modifier
+      .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+      .drawWithCache {
+        val band = (size.width * 0.65f).coerceAtLeast(1f)
+        val brush = Brush.horizontalGradient(bandStops, startX = 0f, endX = band)
+        onDrawWithContent {
+          drawContent()
+          val p = progress.floatValue
+          if (p >= 0f && size.width > 0f && size.height > 0f) {
+            val x = (size.width + band) * p - band
+            translate(left = x) {
+              drawRect(brush = brush, size = Size(band, size.height), blendMode = BlendMode.SrcAtop)
+            }
+          }
+        }
+      },
     style = ink,
     maxLines = maxLines,
     overflow = TextOverflow.Ellipsis,

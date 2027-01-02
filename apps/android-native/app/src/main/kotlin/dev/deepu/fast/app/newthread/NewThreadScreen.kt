@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.newthread
 
+import dev.deepu.fast.app.picker.composerAnchor
 import dev.deepu.fast.app.picker.DraftPickerHost
 import dev.deepu.fast.app.picker.LocalPickerLayer
 import androidx.compose.ui.platform.LocalFocusManager
@@ -288,7 +289,7 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
   val shape = theme.radius.fieldShape
   val holds by remember(field, images) { derivedStateOf { field.text.isNotBlank() || images.isNotEmpty() } }
   var givingUp by remember(model.phase) { mutableStateOf(false) }
-  Column(Modifier.fillMaxWidth()) {
+  Column(Modifier.fillMaxWidth().composerAnchor()) {
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
       verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
       (if (givingUp) GIVING_UP else fileProblem?.let { Note(it, failed = limits != null) } ?: noteOf(model, hiddenHosts))?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }

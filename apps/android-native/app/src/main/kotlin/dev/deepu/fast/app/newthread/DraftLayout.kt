@@ -23,7 +23,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
-import dev.deepu.fast.app.picker.composerAnchor
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -150,7 +149,7 @@ internal fun DraftCapsule(
   LaunchedEffect(focus, editable) {
     if (focus != null && editable && !focusedOnce) focusedOnce = focus.requestFocus()
   }
-  ComposerRow(field, hasAttachments, Modifier.fillMaxWidth().composerAnchor().heightIn(min = FastGeometry.composerHeight)
+  ComposerRow(field, hasAttachments, Modifier.fillMaxWidth().heightIn(min = FastGeometry.composerHeight)
     .glassSurface(GlassStyle.Composer, ComposerRadius, stretch = true)
     .clip(shape).padding(4.dp)) { expanded, measured ->
     Box(Modifier.size(44.dp).clip(CircleShape).fastClickable(FastPressFeedback.Circle, enabled, onPlus)
