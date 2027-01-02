@@ -42,7 +42,7 @@ fun ChangesScreen(core: T3Core, workspace: Workspace, initialScope: ChangeScope,
     var scope by remember { mutableStateOf(initialScope) }
     var refresh by remember { mutableIntStateOf(0) }
     val targets = LocalDraftTargets.current
-    val visible = visibleTools(core, workspace.ref)
+    val visible = visibleTools(core, workspace.ref, keepAcrossPause = true)
     val tools = visible.tools
     val retry = { refresh += 1 }
     Column(Modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding().imePadding()) {

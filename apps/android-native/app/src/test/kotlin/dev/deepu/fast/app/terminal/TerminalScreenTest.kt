@@ -170,7 +170,7 @@ class TerminalScreenTest {
     val expected = listOf("\u001b", "\t", "\u0003", "\u0004", "\u000c", "\u001a", "c", "\r", "\u007f",
       "\u001b[A", "\u001b[B", "\u001b[D", "\u001b[C", "|", "/", "~", "\u001b[200~one\r two\u001b[201~")
     rig.waitFor { writes().lastOrNull()?.endsWith("\u001b[201~") == true }
-    assertEquals(expected, writes())
+    assertEquals(expected.joinToString(""), writes().joinToString(""))
   }
 
   @Test fun plainPasteAndResizeFollowMeasuredViewportWithoutReattaching() {

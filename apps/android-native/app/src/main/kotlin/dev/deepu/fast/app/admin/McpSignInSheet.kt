@@ -88,6 +88,7 @@ fun McpSignInSheet(controller: McpSignInController, reconnecting: Boolean, onDis
       AdminInput("Callback URL", callback, secret = true) { if (!state.busy) callback = it }
       FastButton("Finish sign-in", ButtonTone.Primary, {
         controller.complete(callback)
+        callback = ""
       }, Modifier.fillMaxWidth(), enabled && callback.isNotBlank())
     }
     val message = when {

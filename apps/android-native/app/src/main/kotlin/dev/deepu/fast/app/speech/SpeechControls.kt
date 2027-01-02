@@ -130,8 +130,14 @@ internal fun DictationBar(
       if (state == DictationState.Recording) Action("Stop", Glyphs.Stop, controller::stop)
       if (state != DictationState.Idle) Action("Cancel", onClick = controller::cancel)
       if (state == DictationState.PermissionDenied) {
-        Action(if (needsSettings) "Settings" else "Allow mic") {
-          if (needsSettings && activity != null) {
+        Action("Allow mic") {
+          if (!permissionInFlight) {
+            permissionInFlight = true
+            permission.launch(Manifest.permission.RECORD_AUDIO)
+          }
+        }
+        if (needsSettings && activity != null) {
+          Action("Settings") {
             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.packageName))
             try {
               activity.startActivity(intent)
@@ -140,9 +146,6 @@ internal fun DictationBar(
             } catch (_: SecurityException) {
               needsSettings = false
             }
-          } else if (!permissionInFlight) {
-            permissionInFlight = true
-            permission.launch(Manifest.permission.RECORD_AUDIO)
           }
         }
       } else if (state != DictationState.Recording && state != DictationState.Transcribing) {
